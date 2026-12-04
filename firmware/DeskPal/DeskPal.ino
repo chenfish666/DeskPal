@@ -12,7 +12,8 @@
 // 輸入 help / hello / status / test 測試。
 //
 // 需要的程式庫（Arduino IDE → 程式庫管理員）：
-//   LiquidCrystal、DHT sensor library (Adafruit)、ArduinoJson (v7)、IRremote (v4)
+//   LiquidCrystal、DHT sensor library (Adafruit)、ArduinoJson (v7)
+//   有接紅外線（config.h 的 HAS_IR = 1）才需要再裝 IRremote (v4)
 // 開發板選 ESP32 Dev Module。
 // ==================================================
 #include <Arduino.h>
@@ -21,10 +22,11 @@
 #include <DHT.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
+#include "config.h"
+#if HAS_IR
 #define DECODE_NEC                // 只解 NEC 格式（一般小遙控器），程式比較小
 #include <IRremote.hpp>
-
-#include "config.h"
+#endif
 #include "faces.h"
 #include "device_info.h"
 
@@ -111,11 +113,13 @@ void applyFan(int mode) {
   digitalWrite(PIN_FAN_IN2, mode == -1 ? HIGH : LOW);
 }
 
+#if HAS_SERVO
 void servoAngle(int angle) {
   angle = constrain(angle, SERVO_MIN_ANGLE, SERVO_MAX_ANGLE);
   uint32_t us = 500 + (uint32_t)angle * 2000 / 180;   // 0.5ms~2.5ms
   pwmWrite(PIN_SERVO, CH_SERVO, us * 65535UL / 20000UL);
 }
+#endif
 
 void note(unsigned int freq, unsigned long ms) {
   tone(PIN_BUZZER, freq);
@@ -214,20 +218,21 @@ void sendJson(JsonDocument& doc) {
 }
 
 void sendRegister() {
-  // REGISTER_JSON 寫成好幾行方便閱讀，送出時把換行換成空白變成一行
-  char buf[128];
-  size_t n = 0;
-  for (const char* p = REGISTER_JSON; *p; p++) {
-    buf[n++] = (*p == '\n' || *p == '\r') ? ' ' : *p;
-    if (n == sizeof buf) {
-      if (btConnected) SerialBT.write((const uint8_t*)buf, n);
-      Serial.write((const uint8_t*)buf, n);
-      n = 0;
-    }
+  JsonDocument doc;
+  deserializeJson(doc, REGISTER_JSON);
+  doc["guide"] = buildGuide();
+  // 拿掉沒接的選配硬體對應的工具，Claude 就不會去叫它
+  JsonArray tools = doc["tools"];
+  for (size_t i = 0; i < tools.size(); ) {
+    String name = tools[i]["name"] | "";
+    bool missing = false;
+#if !HAS_SERVO
+    if (name == "move_servo") missing = true;
+#endif
+    if (missing) tools.remove(i);
+    else i++;
   }
-  if (btConnected) { SerialBT.write((const uint8_t*)buf, n); SerialBT.print('\n'); }
-  Serial.write((const uint8_t*)buf, n);
-  Serial.print('\n');
+  sendJson(doc);
 }
 
 // text 有寫的事件，App 會轉給 Claude；沒寫的只顯示在 App 的紀錄裡
@@ -326,6 +331,7 @@ String runTool(const String& tool, JsonObject in, JsonObject out) {
     return "";
   }
 
+#if HAS_SERVO
   if (tool == "move_servo") {
     String g = in["gesture"] | "";
     if (g == "nod") {
@@ -351,6 +357,7 @@ String runTool(const String& tool, JsonObject in, JsonObject out) {
     out["gesture"] = g;
     return "";
   }
+#endif
 
   if (tool == "play_sound") {
     String p = in["pattern"] | "";
@@ -447,13 +454,15 @@ void printHelp() {
 }
 
 void selfTest() {
-  showMessage(FACE_HAPPY, "Self test", "RGB/buzzer/servo", 10);
+  showMessage(FACE_HAPPY, "Self test", "RGB/buzzer/LCD", 10);
   writeRGB(255, 0, 0); delay(300);
   writeRGB(0, 255, 0); delay(300);
   writeRGB(0, 0, 255); delay(300);
   writeRGB(0, 0, 0);
   note(1000, 100);
+#if HAS_SERVO
   servoAngle(60); delay(300); servoAngle(120); delay(300); servoAngle(90);
+#endif
   for (int f = 0; f < FACE_COUNT; f++) {
     showMessage(f, FACE_NAMES[f], "", 3);
     delay(500);
@@ -696,6 +705,7 @@ void updateButtons() {
   }
 }
 
+#if HAS_IR
 void updateIR() {
   if (!IrReceiver.decode()) return;
   bool repeat = IrReceiver.decodedIRData.flags & IRDATA_FLAGS_IS_REPEAT;
@@ -714,6 +724,7 @@ void updateIR() {
     }
   }
 }
+#endif
 
 // =====================================================================
 void setup() {
@@ -734,15 +745,19 @@ void setup() {
   pwmAttach(PIN_GREEN, CH_GREEN, 5000, 8);
   pwmAttach(PIN_BLUE, CH_BLUE, 5000, 8);
   writeRGB(0, 0, 0);
+#if HAS_SERVO
   pwmAttach(PIN_SERVO, CH_SERVO, 50, 16);
   servoAngle(90);
+#endif
 
   lcd.begin(16, 2);
   lcd.clear();
   showMessage(FACE_HAPPY, "DeskPal", "Hello!", 3);
 
   dht.begin();
+#if HAS_IR
   IrReceiver.begin(PIN_IR, DISABLE_LED_FEEDBACK);
+#endif
 
   prefs.begin("deskpal", false);
   overheatThreshold = prefs.getFloat("thr", OVERHEAT_DEFAULT);
@@ -775,7 +790,9 @@ void loop() {
   updateAlarm();
   updateLight();
   updateButtons();
+#if HAS_IR
   updateIR();
+#endif
   updateLcd();
 
   if (btConnected && millis() - lastTelemetry >= TELEMETRY_MS) {

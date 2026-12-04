@@ -33,10 +33,18 @@
 
 // ---- 其他輸出 ----
 #define PIN_BUZZER        15
-#define PIN_SERVO         14
+
+// ---- 選配：有接才把 0 改成 1，沒接的功能不會告訴 AI ----
+#ifndef HAS_SERVO
+#define HAS_SERVO         0       // SG90 伺服馬達（點頭、搖頭）
+#endif
+#ifndef HAS_IR
+#define HAS_IR            0       // FM-9038 紅外線接收 + 遙控器（要另外裝 IRremote 程式庫）
+#endif
+#define PIN_SERVO         14      // 沒接伺服時，14 腳空著
+#define PIN_IR            21      // 沒接紅外線時，21 腳空著
 
 // ---- 輸入 ----
-#define PIN_IR            21      // FM-9038 紅外線接收
 #define PIN_K1            34      // GPIO34~39 只能輸入、沒有內建上拉
 #define PIN_K2            35      // 按下 = LOW（實驗板已有上拉電阻）
 #define PIN_K3            36
@@ -52,7 +60,7 @@
 #define OVERHEAT_HYST     2.0     // 降到門檻 - 2°C 才解除，避免一直開開關關
 #define FAN_MAX_SECONDS   600     // AI 開風扇最多 10 分鐘就自動關
 #define FAN_DEFAULT_SEC   180
-#define SERVO_MIN_ANGLE   10      // 伺服馬達不要轉到極限，保護齒輪
+#define SERVO_MIN_ANGLE   10      // 伺服角度限制（HAS_SERVO = 1 才用到），不要轉到極限保護齒輪
 #define SERVO_MAX_ANGLE   170
 
 // ---- 時間設定（毫秒）----

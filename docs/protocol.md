@@ -46,13 +46,13 @@ sequenceDiagram
 
 | event | 什麼時候 | 會轉給 Claude？ |
 |---|---|---|
-| `button` | 按下 K1～K3，或遙控器 1～3 | 會 |
+| `button` | 按下 K1～K3（或遙控器 1～3，選配） | 會 |
 | `button` | 按下 K4 或遙控器 0（本地停止風扇／靜音） | 不會 |
 | `approach` | 超音波偵測到有人走到 50 cm 內（最少間隔 60 秒） | App 設定打開才會 |
 | `overheat` | 溫度超過門檻，裝置自己開風扇並叫 | 會 |
 | `overheat_clear` | 溫度降回門檻 − 2°C | 不會 |
 | `fan_auto_off` | AI 開的風扇時間到 | 不會 |
-| `ir` | 遙控器的其他按鍵 | 不會 |
+| `ir` | 遙控器的其他按鍵（選配） | 不會 |
 
 ## 工具
 
@@ -63,7 +63,7 @@ sequenceDiagram
 | `read_sensors` | 無 | |
 | `set_light` | `r` `g` `b`（0～255）、`effect` | 數值夾在 0～255；過熱時先閃紅燈 |
 | `set_fan` | `mode`、`seconds` | 秒數 1～600，時間到自動停；過熱時不能關 |
-| `move_servo` | `gesture` 或 `angle` | 角度 10～170 |
+| `move_servo`（選配，`HAS_SERVO = 1` 才有） | `gesture` 或 `angle` | 角度 10～170 |
 | `play_sound` | `pattern` | 只接受固定的幾種音效 |
 | `show_on_lcd` | `face`、`line1`、`line2`、`seconds` | 拿掉中文等 LCD 顯示不了的字；長度截斷 |
 | `remember` / `forget` / `recall` | `key`、`value` | 最多 20 筆、1.5 KB，存在 Flash |
@@ -76,7 +76,7 @@ sequenceDiagram
 - `help`：列出指令
 - `hello`：看 register 內容
 - `status`：看感測值
-- `test`：RGB、蜂鳴器、伺服、所有表情跑一輪
+- `test`：RGB、蜂鳴器、所有表情（有接的話還有伺服）跑一輪
 
 也可以直接貼 JSON，例如：
 

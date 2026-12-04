@@ -3,10 +3,10 @@
 微處理機實驗小專題。DeskPal 是一台放在書桌上的 ESP32 小裝置。你對著手機說話，它能回答，也能自己讀環境、動手：
 
 - 「房間會不會太熱？」：讀溫濕度後回答，LCD 換成對應的表情
-- 「我好熱」：開風扇、點頭，LCD 顯示 `Fan ON`
+- 「我好熱」：開風扇，LCD 換成熱到冒汗的表情
 - 「幫我調成讀書的燈光」：RGB 改成暖白色
 - 「我喜歡藍色」：記進 ESP32 的 Flash，斷電也不會忘
-- 按 K1～K3 或遙控器：不用打字，直接觸發 AI 回應
+- 按 K1～K3：不用打字，直接觸發 AI 回應
 - 超過 35°C：就算手機沒連線，ESP32 也會自己開風扇並發出警報
 
 ## 系統架構
@@ -22,8 +22,9 @@ flowchart LR
     subgraph DEV[ESP32 + ESK-300]
         ESP[DeskPal 韌體<br/>自我介紹、執行工具、本地安全規則]
         ESP --- S[DHT11・光敏・超音波]
-        ESP --- O[LCD 表情・RGB・風扇・伺服・蜂鳴器]
-        ESP --- I[按鍵 K1~K4・紅外線遙控]
+        ESP --- O[LCD 表情・RGB・風扇・蜂鳴器]
+        ESP --- I[按鍵 K1~K4]
+        ESP -.- X[選配：伺服馬達・紅外線遙控]
     end
 ```
 
@@ -71,21 +72,23 @@ Woody ESP32 開發輔助板 1.1 + 盛群 ESK-300 實驗板。腳位沿用課堂�
 | RGB LED | R 25、G 26、B 27 | ESK-300 是共陽極 |
 | H 橋風扇 | IN1 23、IN2 22 | IN3 接 GND |
 | 蜂鳴器 | 15 | |
-| SG90 伺服 | 14 | |
-| 紅外線接收 | 21 | |
+| SG90 伺服（選配） | 14 | 有接才把 `config.h` 的 `HAS_SERVO` 改成 1 |
+| 紅外線接收（選配） | 21 | 有接才把 `HAS_IR` 改成 1，並安裝 IRremote 程式庫 |
 | 光敏電阻 | 33 | 一定要接 ADC1，藍牙開著時 ADC2 不能用 |
 | 按鍵 K1～K4 | 34、35、36、39 | 只能輸入、按下為 LOW |
 
 所有模組共地。GPIO 0、2 是開機腳，不要接。
+
+選配沒打開時，韌體不會把那項功能告訴 Claude，AI 就不會去叫一個不存在的馬達；14、21 腳保持空著。
 
 ## 快速開始
 
 ### 1. 燒錄 ESP32
 
 1. Arduino IDE 安裝 ESP32 開發板（esp32 by Espressif），開發板選 **ESP32 Dev Module**。
-2. 程式庫管理員安裝：**LiquidCrystal**、**DHT sensor library**（Adafruit）、**ArduinoJson**（7.x）、**IRremote**（4.x）。
+2. 程式庫管理員安裝：**LiquidCrystal**、**DHT sensor library**（Adafruit）、**ArduinoJson**（7.x）。有接紅外線才需要 **IRremote**（4.x）。
 3. 打開 `firmware/DeskPal/DeskPal.ino` 上傳。
-4. 先不用 App 測試：手機藍牙和 `DeskPal` 配對，用 **Serial Bluetooth Terminal** 連線，輸入 `test`，燈、聲音、伺服、表情會跑一輪。其他指令見 [docs/protocol.md](docs/protocol.md)。
+4. 先不用 App 測試：手機藍牙和 `DeskPal` 配對，用 **Serial Bluetooth Terminal** 連線，輸入 `test`，燈、聲音、表情（有接的話還有伺服）會跑一輪。其他指令見 [docs/protocol.md](docs/protocol.md)。
 
 > 如果顯示 `Sketch too big`，到「工具 → Partition Scheme」選 **Huge APP**。
 
@@ -106,7 +109,7 @@ App 只支援 Android：iPhone 不支援傳統藍牙序列埠，Serial Bluetooth
 ### 4. 開始
 
 1. 手機藍牙先和 `DeskPal` 配對（第一次）。
-2. App 按「連線」選 DeskPal，出現「已連上 DeskPal（10 個工具）」。
+2. App 按「連線」選 DeskPal，出現「已連上 DeskPal（9 個工具）」；有接伺服是 10 個。
 3. 按 🎤 說話，或直接打字。
 
 ## 加一個新功能
@@ -124,7 +127,7 @@ AI 下的每個指令，ESP32 都會先檢查再執行：
 - 數值超出範圍就拒絕或夾住，並回報給 Claude
 - AI 開的風扇最多 10 分鐘自動停
 - 溫度超過門檻（預設 35°C），ESP32 自己開風扇、亮紅燈、發警報，**不需要手機或網路**；降溫前 AI 也關不掉
-- K4 或遙控器 0 是實體停止鍵，不經過 AI
+- K4（有接紅外線的話還有遙控器 0）是實體停止鍵，不經過 AI
 
 ## 分工
 
