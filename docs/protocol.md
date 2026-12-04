@@ -1,0 +1,89 @@
+# DeskPal 藍牙協定
+
+手機和 ESP32 之間用**傳統藍牙序列埠（SPP）**，跟 Serial Bluetooth Terminal 一樣。
+每則訊息是**一行 JSON**，用換行字元 `\n` 結尾。
+
+兩人分工時，以這份文件為準：韌體照這裡回應，App 照這裡解析。
+
+## 連線流程
+
+```mermaid
+sequenceDiagram
+    participant P as 手機 App
+    participant E as ESP32
+    P->>E: {"type":"hello"}
+    E-->>P: {"type":"register", "guide":..., "tools":[...]}
+    loop 每 3 秒
+        E-->>P: {"type":"telemetry", ...}
+    end
+    P->>E: {"type":"ai_state","state":"thinking"}
+    P->>E: {"type":"call","id":"7","tool":"set_fan","input":{"mode":"forward"}}
+    E-->>P: {"type":"result","id":"7","ok":true,"result":{...}}
+    P->>E: {"type":"ai_state","state":"idle"}
+    E-->>P: {"type":"event","event":"button","text":"使用者按了 K2：覺得熱"}
+```
+
+## 手機 → ESP32
+
+| type | 欄位 | 說明 |
+|---|---|---|
+| `hello` | | 請 ESP32 回傳 `register` |
+| `call` | `id`、`tool`、`input` | 執行一個工具。`id` 由手機決定，ESP32 原樣放回 `result` |
+| `ai_state` | `state`：`thinking` / `listening` / `idle` | 讓 LCD 顯示「思考中」「聆聽中」的表情 |
+| `ping` | | ESP32 回 `{"type":"pong"}` |
+
+## ESP32 → 手機
+
+| type | 欄位 | 說明 |
+|---|---|---|
+| `register` | `device`、`firmware`、`guide`、`tools` | 自我介紹。`tools` 是 Claude 工具格式（`name`、`description`、`input_schema`），App 直接交給 Claude |
+| `result` | `id`、`ok`、`result`、`error` | 工具結果。`ok` 為 `false` 時看 `error` |
+| `telemetry` | `temp_c`、`humidity`、`light_pct`、`distance_cm`、`fan`、`overheat`、`threshold_c` | 每 3 秒一次，App 上方狀態列用 |
+| `event` | `event`、`text`、`detail` | 裝置主動通知。**有 `text` 的事件 App 會轉給 Claude**；只有 `detail` 的只顯示在畫面上 |
+| `error` | `error` | 收到的不是合法 JSON |
+
+### 事件一覽
+
+| event | 什麼時候 | 會轉給 Claude？ |
+|---|---|---|
+| `button` | 按下 K1～K3，或遙控器 1～3 | 會 |
+| `button` | 按下 K4 或遙控器 0（本地停止風扇／靜音） | 不會 |
+| `approach` | 超音波偵測到有人走到 50 cm 內（最少間隔 60 秒） | App 設定打開才會 |
+| `overheat` | 溫度超過門檻，裝置自己開風扇並叫 | 會 |
+| `overheat_clear` | 溫度降回門檻 − 2°C | 不會 |
+| `fan_auto_off` | AI 開的風扇時間到 | 不會 |
+| `ir` | 遙控器的其他按鍵 | 不會 |
+
+## 工具
+
+工具清單寫在 `firmware/DeskPal/device_info.h`，實作在 `DeskPal.ino` 的 `runTool()`。
+
+| 工具 | 參數 | ESP32 端的檢查 |
+|---|---|---|
+| `read_sensors` | 無 | |
+| `set_light` | `r` `g` `b`（0～255）、`effect` | 數值夾在 0～255；過熱時先閃紅燈 |
+| `set_fan` | `mode`、`seconds` | 秒數 1～600，時間到自動停；過熱時不能關 |
+| `move_servo` | `gesture` 或 `angle` | 角度 10～170 |
+| `play_sound` | `pattern` | 只接受固定的幾種音效 |
+| `show_on_lcd` | `face`、`line1`、`line2`、`seconds` | 拿掉中文等 LCD 顯示不了的字；長度截斷 |
+| `remember` / `forget` / `recall` | `key`、`value` | 最多 20 筆、1.5 KB，存在 Flash |
+| `set_alarm_threshold` | `temp_c` | 只能 28～45°C |
+
+## 用 Serial Bluetooth Terminal 手動測試
+
+不用 App 也能測韌體：手機和 `DeskPal` 配對後，用 Serial Bluetooth Terminal 連線，輸入：
+
+- `help`：列出指令
+- `hello`：看 register 內容
+- `status`：看感測值
+- `test`：RGB、蜂鳴器、伺服、所有表情跑一輪
+
+也可以直接貼 JSON，例如：
+
+```
+{"type":"call","id":"1","tool":"set_light","input":{"r":0,"g":0,"b":255,"effect":"breathe"}}
+{"type":"call","id":"2","tool":"show_on_lcd","input":{"face":"love","line1":"Hello","line2":"Nice to meet you"}}
+{"type":"call","id":"3","tool":"set_fan","input":{"mode":"forward","seconds":10}}
+```
+
+USB 序列埠監控視窗（115200）也能輸入同樣的指令，ESP32 的所有輸出也會印在那裡。

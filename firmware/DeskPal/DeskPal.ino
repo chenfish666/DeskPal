@@ -1,0 +1,786 @@
+// ==================================================
+// DeskPal：會聊天、看得到環境、能動手的桌邊 AI 夥伴（ESP32 端）
+//
+// 手機 App 透過「傳統藍牙序列埠」(和 Serial Bluetooth Terminal 同一種) 連進來：
+//   1. 手機送 {"type":"hello"}，ESP32 回 register（自我介紹 + 工具清單）
+//   2. Claude 想用工具時，手機送 {"type":"call","id":...,"tool":...,"input":{...}}
+//   3. ESP32 先檢查範圍、執行，再回 {"type":"result","id":...,"ok":true,"result":{...}}
+//   4. 按鍵、遙控器、過熱等事件，ESP32 主動送 {"type":"event",...}
+// 每則訊息一行 JSON，以 '\n' 結尾。協定說明見 docs/protocol.md。
+//
+// 也可以不用 App，直接用 Serial Bluetooth Terminal 或 USB 序列埠監控視窗
+// 輸入 help / hello / status / test 測試。
+//
+// 需要的程式庫（Arduino IDE → 程式庫管理員）：
+//   LiquidCrystal、DHT sensor library (Adafruit)、ArduinoJson (v7)、IRremote (v4)
+// 開發板選 ESP32 Dev Module。
+// ==================================================
+#include <Arduino.h>
+#include <BluetoothSerial.h>
+#include <LiquidCrystal.h>
+#include <DHT.h>
+#include <ArduinoJson.h>
+#include <Preferences.h>
+#define DECODE_NEC                // 只解 NEC 格式（一般小遙控器），程式比較小
+#include <IRremote.hpp>
+
+#include "config.h"
+#include "faces.h"
+#include "device_info.h"
+
+#if !defined(CONFIG_BT_ENABLED) || !defined(CONFIG_BLUEDROID_ENABLED)
+#error "藍牙沒有開啟：開發板請選 ESP32 Dev Module"
+#endif
+
+// ---------------- 物件 ----------------
+BluetoothSerial SerialBT;
+LiquidCrystal lcd(PIN_LCD_RS, PIN_LCD_E, PIN_LCD_D4, PIN_LCD_D5, PIN_LCD_D6, PIN_LCD_D7);
+DHT dht(PIN_DHT, DHT11);
+Preferences prefs;
+
+// ---------------- 感測值 ----------------
+float tempC = NAN, humidity = NAN;
+int lightPct = 0;
+int distanceCm = -1;
+float overheatThreshold = OVERHEAT_DEFAULT;
+bool overheat = false;
+bool alarmMuted = false;
+
+// ---------------- 風扇 ----------------
+int fanMode = 0;                  // 0 停、1 正轉、-1 反轉
+unsigned long fanUntil = 0;       // 0 = 不會自動停
+bool fanByAuto = false;           // 是不是過熱保護開的
+
+// ---------------- RGB ----------------
+enum LightEffect { FX_SOLID, FX_BREATHE, FX_BLINK, FX_RAINBOW };
+uint8_t lightR = 0, lightG = 0, lightB = 0;
+LightEffect lightFx = FX_SOLID;
+
+// ---------------- LCD ----------------
+int curFace = -1;
+bool lcdMessage = false;          // true = 正在顯示 AI 的訊息，false = 待機畫面
+bool thinkingShown = false;
+unsigned long msgUntil = 0;
+String msgLine1, msgLine2;
+int scrollPos = 0;
+
+// ---------------- 連線與事件 ----------------
+bool btConnected = false;
+bool personNear = false;
+int nearCount = 0, farCount = 0;
+unsigned long lastApproachEvent = 0;
+
+// LEDC 通道：2.x 版核心要自己指定，3.x 版會自動分配（通道 0 留給 tone()）
+enum { CH_RED = 2, CH_GREEN = 3, CH_BLUE = 4, CH_SERVO = 6 };
+
+// =====================================================================
+// PWM 小工具：同時支援 Arduino-ESP32 2.x 和 3.x
+// =====================================================================
+void pwmAttach(uint8_t pin, uint8_t ch, uint32_t freq, uint8_t bits) {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcAttach(pin, freq, bits);
+#else
+  ledcSetup(ch, freq, bits);
+  ledcAttachPin(pin, ch);
+#endif
+}
+
+void pwmWrite(uint8_t pin, uint8_t ch, uint32_t duty) {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcWrite(pin, duty);
+#else
+  ledcWrite(ch, duty);
+#endif
+}
+
+// =====================================================================
+// 輸出裝置
+// =====================================================================
+void writeRGB(uint8_t r, uint8_t g, uint8_t b) {
+#if RGB_COMMON_ANODE
+  r = 255 - r; g = 255 - g; b = 255 - b;   // 共陽極：數值越小越亮
+#endif
+  pwmWrite(PIN_RED, CH_RED, r);
+  pwmWrite(PIN_GREEN, CH_GREEN, g);
+  pwmWrite(PIN_BLUE, CH_BLUE, b);
+}
+
+void applyFan(int mode) {
+  fanMode = mode;
+  digitalWrite(PIN_FAN_IN1, mode == 1 ? HIGH : LOW);
+  digitalWrite(PIN_FAN_IN2, mode == -1 ? HIGH : LOW);
+}
+
+void servoAngle(int angle) {
+  angle = constrain(angle, SERVO_MIN_ANGLE, SERVO_MAX_ANGLE);
+  uint32_t us = 500 + (uint32_t)angle * 2000 / 180;   // 0.5ms~2.5ms
+  pwmWrite(PIN_SERVO, CH_SERVO, us * 65535UL / 20000UL);
+}
+
+void note(unsigned int freq, unsigned long ms) {
+  tone(PIN_BUZZER, freq);
+  delay(ms);
+  noTone(PIN_BUZZER);
+}
+
+// =====================================================================
+// LCD
+// =====================================================================
+void drawFace(int face) {
+  if (face < 0 || face >= FACE_COUNT) face = FACE_NEUTRAL;
+  if (face != curFace) {
+    for (int i = 0; i < 4; i++) lcd.createChar(i, (uint8_t*)FACE_GLYPHS[face][i]);
+    curFace = face;
+  }
+  lcd.setCursor(0, 0); lcd.write(byte(0)); lcd.write(byte(1));
+  lcd.setCursor(0, 1); lcd.write(byte(2)); lcd.write(byte(3));
+}
+
+// 文字區在第 3~15 欄，共 13 格
+void printArea(int row, const String& s) {
+  char buf[14];
+  for (int i = 0; i < 13; i++) buf[i] = i < (int)s.length() ? s[i] : ' ';
+  buf[13] = 0;
+  lcd.setCursor(3, row);
+  lcd.print(buf);
+}
+
+// 只留下 LCD 顯示得出來的英數符號（中文會被拿掉）
+String asciiOnly(const char* s, size_t maxLen) {
+  String out;
+  for (const char* p = s; *p && out.length() < maxLen; p++) {
+    if (*p >= 0x20 && *p <= 0x7E) out += *p;
+  }
+  return out;
+}
+
+void showMessage(int face, const String& l1, const String& l2, unsigned long seconds) {
+  lcdMessage = true;
+  thinkingShown = false;
+  msgLine1 = l1;
+  msgLine2 = l2;
+  scrollPos = 0;
+  msgUntil = millis() + seconds * 1000UL;
+  drawFace(face);
+  printArea(0, msgLine1);
+  printArea(1, msgLine2);
+}
+
+void drawIdle() {
+  int face = !btConnected ? FACE_SLEEPY : overheat ? FACE_HOT : FACE_NEUTRAL;
+  drawFace(face);
+  char l1[20], l2[20];
+  if (isnan(tempC)) snprintf(l1, sizeof l1, "--.-C  --%%");
+  else snprintf(l1, sizeof l1, "%.1fC  %d%%", tempC, (int)humidity);
+  if (overheat) snprintf(l2, sizeof l2, "HOT! Fan ON");
+  else if (btConnected) snprintf(l2, sizeof l2, "Light %d%%", lightPct);
+  else snprintf(l2, sizeof l2, "BT: %s", BT_NAME);
+  printArea(0, l1);
+  printArea(1, l2);
+}
+
+void updateLcd() {
+  static unsigned long lastIdle = 0, lastScroll = 0;
+  unsigned long now = millis();
+  if (lcdMessage && (long)(now - msgUntil) >= 0) {
+    lcdMessage = false;
+    thinkingShown = false;
+  }
+  if (!lcdMessage) {
+    if (now - lastIdle >= 1000) { lastIdle = now; drawIdle(); }
+    return;
+  }
+  // 第二行超過 13 字就捲動
+  if (msgLine2.length() > 13 && now - lastScroll >= 400) {
+    lastScroll = now;
+    String ring = msgLine2 + "   ";
+    String view;
+    for (int i = 0; i < 13; i++) view += ring[(scrollPos + i) % ring.length()];
+    printArea(1, view);
+    scrollPos = (scrollPos + 1) % ring.length();
+  }
+}
+
+// =====================================================================
+// 送訊息給手機（同時印到 USB 序列埠方便除錯）
+// =====================================================================
+void sendJson(JsonDocument& doc) {
+  if (btConnected) {
+    serializeJson(doc, SerialBT);
+    SerialBT.print('\n');
+  }
+  serializeJson(doc, Serial);
+  Serial.print('\n');
+}
+
+void sendRegister() {
+  // REGISTER_JSON 寫成好幾行方便閱讀，送出時把換行換成空白變成一行
+  char buf[128];
+  size_t n = 0;
+  for (const char* p = REGISTER_JSON; *p; p++) {
+    buf[n++] = (*p == '\n' || *p == '\r') ? ' ' : *p;
+    if (n == sizeof buf) {
+      if (btConnected) SerialBT.write((const uint8_t*)buf, n);
+      Serial.write((const uint8_t*)buf, n);
+      n = 0;
+    }
+  }
+  if (btConnected) { SerialBT.write((const uint8_t*)buf, n); SerialBT.print('\n'); }
+  Serial.write((const uint8_t*)buf, n);
+  Serial.print('\n');
+}
+
+// text 有寫的事件，App 會轉給 Claude；沒寫的只顯示在 App 的紀錄裡
+void sendEvent(const char* name, const char* text, const char* detail = nullptr) {
+  JsonDocument doc;
+  doc["type"] = "event";
+  doc["event"] = name;
+  if (text) doc["text"] = text;
+  if (detail) doc["detail"] = detail;
+  sendJson(doc);
+}
+
+const char* fanName() {
+  return fanMode == 1 ? "forward" : fanMode == -1 ? "reverse" : "off";
+}
+
+void fillSensors(JsonObject out) {
+  if (isnan(tempC)) out["temp_c"] = nullptr;
+  else out["temp_c"] = roundf(tempC * 10) / 10.0;
+  if (isnan(humidity)) out["humidity"] = nullptr;
+  else out["humidity"] = (int)humidity;
+  out["light_pct"] = lightPct;
+  out["distance_cm"] = distanceCm;
+  out["fan"] = fanName();
+  if (fanMode != 0 && fanUntil)
+    out["fan_seconds_left"] = (long)(fanUntil - millis()) / 1000;
+  out["overheat"] = overheat;
+  out["threshold_c"] = overheatThreshold;
+}
+
+void sendTelemetry() {
+  JsonDocument doc;
+  fillSensors(doc.to<JsonObject>());
+  doc["type"] = "telemetry";
+  sendJson(doc);
+}
+
+// =====================================================================
+// 記憶（存在 Flash，斷電不會不見）
+// =====================================================================
+void loadMemory(JsonDocument& mem) {
+  String s = prefs.getString("mem", "{}");
+  if (deserializeJson(mem, s) || !mem.is<JsonObject>()) mem.to<JsonObject>();
+}
+
+bool saveMemory(JsonDocument& mem) {
+  String s;
+  serializeJson(mem, s);
+  if (s.length() > 1500) return false;
+  prefs.putString("mem", s);
+  return true;
+}
+
+// =====================================================================
+// 工具：Claude 透過手機呼叫的功能。回傳 "" 代表成功，否則是錯誤訊息
+// =====================================================================
+String runTool(const String& tool, JsonObject in, JsonObject out) {
+  if (tool == "read_sensors") {
+    fillSensors(out);
+    return "";
+  }
+
+  if (tool == "set_light") {
+    if (!in["r"].is<int>() || !in["g"].is<int>() || !in["b"].is<int>())
+      return "r, g, b 都要是 0~255 的整數";
+    lightR = constrain(in["r"].as<int>(), 0, 255);
+    lightG = constrain(in["g"].as<int>(), 0, 255);
+    lightB = constrain(in["b"].as<int>(), 0, 255);
+    String fx = in["effect"] | "solid";
+    lightFx = fx == "breathe" ? FX_BREATHE : fx == "blink" ? FX_BLINK
+            : fx == "rainbow" ? FX_RAINBOW : FX_SOLID;
+    out["r"] = lightR; out["g"] = lightG; out["b"] = lightB;
+    out["effect"] = fx;
+    if (overheat) out["note"] = "過熱中，燈會先閃紅色，降溫後才顯示這個顏色";
+    return "";
+  }
+
+  if (tool == "set_fan") {
+    String mode = in["mode"] | "";
+    int m = mode == "forward" ? 1 : mode == "reverse" ? -1 : mode == "off" ? 0 : 99;
+    if (m == 99) return "mode 只能是 forward / reverse / off";
+    if (overheat && m != 1) {
+      out["temp_c"] = tempC;
+      return "過熱保護中，溫度降到門檻以下前不能關風扇或反轉";
+    }
+    int sec = in["seconds"] | FAN_DEFAULT_SEC;
+    if (sec < 1 || sec > FAN_MAX_SECONDS) {
+      sec = constrain(sec, 1, FAN_MAX_SECONDS);
+      out["note"] = "seconds 超出 1~600，已自動調整";
+    }
+    applyFan(m);
+    fanByAuto = false;
+    fanUntil = m == 0 ? 0 : millis() + (unsigned long)sec * 1000UL;
+    out["fan"] = fanName();
+    if (m != 0) out["auto_off_in_s"] = sec;
+    return "";
+  }
+
+  if (tool == "move_servo") {
+    String g = in["gesture"] | "";
+    if (g == "nod") {
+      for (int i = 0; i < 2; i++) { servoAngle(60); delay(250); servoAngle(120); delay(250); }
+      servoAngle(90);
+    } else if (g == "shake") {
+      for (int i = 0; i < 3; i++) { servoAngle(40); delay(200); servoAngle(140); delay(200); }
+      servoAngle(90);
+    } else if (g == "wave") {
+      for (int i = 0; i < 2; i++) { servoAngle(SERVO_MIN_ANGLE); delay(400); servoAngle(SERVO_MAX_ANGLE); delay(400); }
+      servoAngle(90);
+    } else if (g == "center") {
+      servoAngle(90);
+    } else if (in["angle"].is<int>()) {
+      int a = in["angle"];
+      if (a < SERVO_MIN_ANGLE || a > SERVO_MAX_ANGLE) return "angle 要在 10~170 度之間";
+      servoAngle(a);
+      out["angle"] = a;
+      return "";
+    } else {
+      return "請給 gesture（nod/shake/wave/center）或 angle";
+    }
+    out["gesture"] = g;
+    return "";
+  }
+
+  if (tool == "play_sound") {
+    String p = in["pattern"] | "";
+    if (p == "beep") note(1000, 120);
+    else if (p == "double") { note(1000, 100); delay(80); note(1000, 100); }
+    else if (p == "success") { note(784, 100); note(988, 100); note(1319, 180); }
+    else if (p == "error") { note(659, 150); note(440, 250); }
+    else if (p == "alert") { for (int i = 0; i < 3; i++) { note(2000, 120); delay(100); } }
+    else if (p == "melody") {
+      const int mel[] = { 523, 587, 659, 523, 659, 784 };
+      for (int f : mel) { note(f, 140); delay(30); }
+    } else return "pattern 只能是 beep/double/success/error/alert/melody";
+    out["pattern"] = p;
+    return "";
+  }
+
+  if (tool == "show_on_lcd") {
+    String faceName = in["face"] | "neutral";
+    int face = -1;
+    for (int i = 0; i < FACE_COUNT; i++) if (faceName == FACE_NAMES[i]) face = i;
+    if (face < 0) return "沒有這個表情：" + faceName;
+    const char* l1raw = in["line1"] | "";
+    const char* l2raw = in["line2"] | "";
+    String l1 = asciiOnly(l1raw, 13);
+    String l2 = asciiOnly(l2raw, 40);
+    int sec = constrain((int)(in["seconds"] | LCD_MSG_DEFAULT_S), 3, 120);
+    showMessage(face, l1, l2, sec);
+    out["line1"] = l1;
+    out["line2"] = l2;
+    if (l1.length() < strlen(l1raw) || l2.length() < strlen(l2raw))
+      out["note"] = "有非英文字元或超過長度的部分被拿掉了";
+    return "";
+  }
+
+  if (tool == "remember") {
+    String key = in["key"] | "";
+    String value = in["value"] | "";
+    if (key.length() == 0 || key.length() > 24) return "key 長度要 1~24";
+    if (value.length() == 0 || value.length() > 240) return "value 不能是空的，也不能太長";
+    JsonDocument mem;
+    loadMemory(mem);
+    if (!mem[key].is<const char*>() && mem.as<JsonObject>().size() >= 20)
+      return "記憶已經 20 筆滿了，請先 forget 一筆";
+    mem[key] = value;
+    if (!saveMemory(mem)) return "記憶空間不夠了，請先 forget 一些";
+    out["saved"] = key;
+    return "";
+  }
+
+  if (tool == "forget") {
+    String key = in["key"] | "";
+    JsonDocument mem;
+    loadMemory(mem);
+    if (!mem[key].is<const char*>()) return "沒有這筆記憶：" + key;
+    mem.remove(key);
+    saveMemory(mem);
+    out["removed"] = key;
+    return "";
+  }
+
+  if (tool == "recall") {
+    JsonDocument mem;
+    loadMemory(mem);
+    out["memory"] = mem.as<JsonObject>();
+    return "";
+  }
+
+  if (tool == "set_alarm_threshold") {
+    if (!in["temp_c"].is<float>()) return "temp_c 要是數字";
+    float t = in["temp_c"];
+    if (t < OVERHEAT_MIN || t > OVERHEAT_MAX) return "門檻只能在 28~45°C 之間";
+    overheatThreshold = t;
+    prefs.putFloat("thr", t);
+    out["threshold_c"] = t;
+    return "";
+  }
+
+  return "沒有這個工具：" + tool;
+}
+
+// =====================================================================
+// 收到一行指令
+// =====================================================================
+void printHelp() {
+  const char* msg =
+    "DeskPal 指令：\n"
+    "  hello  回傳自我介紹與工具清單（JSON）\n"
+    "  status 回傳感測值\n"
+    "  test   自我測試：燈、聲音、伺服、表情\n"
+    "  也可以直接送 JSON，例如：\n"
+    "  {\"type\":\"call\",\"id\":\"1\",\"tool\":\"set_light\",\"input\":{\"r\":0,\"g\":0,\"b\":255}}\n";
+  if (btConnected) SerialBT.print(msg);
+  Serial.print(msg);
+}
+
+void selfTest() {
+  showMessage(FACE_HAPPY, "Self test", "RGB/buzzer/servo", 10);
+  writeRGB(255, 0, 0); delay(300);
+  writeRGB(0, 255, 0); delay(300);
+  writeRGB(0, 0, 255); delay(300);
+  writeRGB(0, 0, 0);
+  note(1000, 100);
+  servoAngle(60); delay(300); servoAngle(120); delay(300); servoAngle(90);
+  for (int f = 0; f < FACE_COUNT; f++) {
+    showMessage(f, FACE_NAMES[f], "", 3);
+    delay(500);
+  }
+  lcdMessage = false;
+}
+
+void handleLine(String line) {
+  line.trim();
+  if (line.length() == 0) return;
+
+  if (line[0] != '{') {          // 給人打的簡單文字指令
+    line.toLowerCase();
+    if (line == "hello") sendRegister();
+    else if (line == "status") sendTelemetry();
+    else if (line == "test") selfTest();
+    else printHelp();
+    return;
+  }
+
+  JsonDocument doc;
+  if (deserializeJson(doc, line)) {
+    JsonDocument err;
+    err["type"] = "error";
+    err["error"] = "JSON 格式錯誤";
+    sendJson(err);
+    return;
+  }
+  String type = doc["type"] | "";
+
+  if (type == "hello") {
+    sendRegister();
+  } else if (type == "ping") {
+    JsonDocument pong;
+    pong["type"] = "pong";
+    sendJson(pong);
+  } else if (type == "ai_state") {
+    String st = doc["state"] | "";
+    if (st == "thinking") {
+      showMessage(FACE_THINK, "Thinking...", "", 60);
+      thinkingShown = true;
+    } else if (st == "listening") {
+      showMessage(FACE_SURPRISED, "Listening...", "", 30);
+      thinkingShown = true;
+    } else if (thinkingShown) {     // idle：只收掉思考中的畫面，不蓋掉 AI 寫的字
+      lcdMessage = false;
+      thinkingShown = false;
+    }
+  } else if (type == "call") {
+    JsonDocument res;
+    res["type"] = "result";
+    res["id"] = doc["id"];
+    JsonObject out = res["result"].to<JsonObject>();
+    String tool = doc["tool"] | "";
+    JsonObject in = doc["input"].as<JsonObject>();
+    String err = runTool(tool, in, out);
+    res["ok"] = err.length() == 0;
+    if (err.length()) res["error"] = err;
+    sendJson(res);
+  }
+}
+
+void readLines(Stream& s, String& buf) {
+  while (s.available()) {
+    char c = s.read();
+    if (c == '\n') { handleLine(buf); buf = ""; }
+    else if (c != '\r' && buf.length() < 2048) buf += c;
+  }
+}
+
+// =====================================================================
+// 感測與本地規則
+// =====================================================================
+int readDistance() {
+  digitalWrite(PIN_TRIG, LOW);  delayMicroseconds(2);
+  digitalWrite(PIN_TRIG, HIGH); delayMicroseconds(10);
+  digitalWrite(PIN_TRIG, LOW);
+  unsigned long us = pulseIn(PIN_ECHO, HIGH, 25000);   // 超過約 4 公尺就放棄
+  return us == 0 ? -1 : (int)(us / 58);
+}
+
+void checkOverheat() {
+  if (isnan(tempC)) return;
+  if (!overheat && tempC >= overheatThreshold) {
+    overheat = true;
+    alarmMuted = false;
+    applyFan(1);
+    fanByAuto = true;
+    fanUntil = 0;
+    char text[120];
+    snprintf(text, sizeof text,
+             "溫度 %.1f°C 超過過熱門檻 %.1f°C，裝置已自動開風扇並發出警報（按 K4 可靜音）",
+             tempC, overheatThreshold);
+    sendEvent("overheat", text);
+  } else if (overheat && tempC <= overheatThreshold - OVERHEAT_HYST) {
+    overheat = false;
+    noTone(PIN_BUZZER);
+    if (fanByAuto) { applyFan(0); fanByAuto = false; }
+    sendEvent("overheat_clear", nullptr, "溫度恢復正常，自動關閉風扇");
+  }
+}
+
+void updateSensors() {
+  static unsigned long lastDht = 0, lastDist = 0;
+  unsigned long now = millis();
+
+  if (now - lastDht >= DHT_PERIOD_MS) {
+    lastDht = now;
+    float t = dht.readTemperature();
+    float h = dht.readHumidity();
+    if (!isnan(t) && !isnan(h)) { tempC = t; humidity = h; }
+    int raw = analogRead(PIN_CDS);
+    lightPct = map(raw, 0, 4095, 0, 100);
+#if LIGHT_INVERT
+    lightPct = 100 - lightPct;
+#endif
+    checkOverheat();
+  }
+
+  if (now - lastDist >= DIST_PERIOD_MS) {
+    lastDist = now;
+    distanceCm = readDistance();
+    bool near = distanceCm > 0 && distanceCm < APPROACH_CM;
+    bool far = distanceCm < 0 || distanceCm > APPROACH_CM + 30;
+    nearCount = near ? nearCount + 1 : 0;
+    farCount = far ? farCount + 1 : 0;
+    if (!personNear && nearCount >= 3) {
+      personNear = true;
+      if (now - lastApproachEvent > APPROACH_COOLDOWN) {
+        lastApproachEvent = now;
+        sendEvent("approach", "有人走到桌前了（超音波偵測）", nullptr);
+      }
+    } else if (personNear && farCount >= 6) {
+      personNear = false;
+    }
+  }
+}
+
+void updateFanTimer() {
+  if (fanMode != 0 && fanUntil && (long)(millis() - fanUntil) >= 0) {
+    applyFan(0);
+    fanUntil = 0;
+    sendEvent("fan_auto_off", nullptr, "風扇時間到，自動停止");
+  }
+}
+
+void updateAlarm() {
+  static unsigned long last = 0;
+  if (!overheat || alarmMuted) return;
+  if (millis() - last >= 1000) {
+    last = millis();
+    tone(PIN_BUZZER, 2000, 200);     // 每秒叫一聲，不會卡住主迴圈
+  }
+}
+
+// HSV 的 H（0~359）轉成 RGB，飽和度與亮度都最大
+void hueToRGB(int h, uint8_t& r, uint8_t& g, uint8_t& b) {
+  int x = 255 * (60 - abs(h % 120 - 60)) / 60;
+  if (h < 60)       { r = 255; g = x;   b = 0; }
+  else if (h < 120) { r = x;   g = 255; b = 0; }
+  else if (h < 180) { r = 0;   g = 255; b = x; }
+  else if (h < 240) { r = 0;   g = x;   b = 255; }
+  else if (h < 300) { r = x;   g = 0;   b = 255; }
+  else              { r = 255; g = 0;   b = x; }
+}
+
+void updateLight() {
+  static unsigned long last = 0;
+  unsigned long now = millis();
+  if (now - last < 20) return;
+  last = now;
+  if (overheat) {                          // 過熱：紅燈閃爍，蓋過 AI 設的燈
+    writeRGB((now / 500) % 2 ? 255 : 0, 0, 0);
+    return;
+  }
+  switch (lightFx) {
+    case FX_SOLID:
+      writeRGB(lightR, lightG, lightB);
+      break;
+    case FX_BREATHE: {
+      float k = (sinf(now * 2 * PI / 3000.0f) + 1) / 2;
+      writeRGB(lightR * k, lightG * k, lightB * k);
+      break;
+    }
+    case FX_BLINK:
+      if ((now / 500) % 2) writeRGB(lightR, lightG, lightB);
+      else writeRGB(0, 0, 0);
+      break;
+    case FX_RAINBOW: {
+      uint8_t r, g, b;
+      hueToRGB((now / 17) % 360, r, g, b);   // 約 6 秒轉一圈
+      writeRGB(r, g, b);
+      break;
+    }
+  }
+}
+
+// =====================================================================
+// 按鍵與遙控器
+// =====================================================================
+const char* const KEY_TEXT[3] = {
+  "使用者按了 K1：想知道現在環境狀況",
+  "使用者按了 K2：覺得熱",
+  "使用者按了 K3：想聽一句鼓勵或冷笑話",
+};
+
+void localStop() {                 // K4 / 遙控器 0：本地停止，不經過 AI
+  if (overheat) {
+    alarmMuted = true;
+    noTone(PIN_BUZZER);
+    sendEvent("button", nullptr, "K4：警報靜音（過熱中風扇繼續轉）");
+  } else {
+    applyFan(0);
+    fanUntil = 0;
+    sendEvent("button", nullptr, "K4：停止風扇");
+  }
+  note(600, 80);
+}
+
+void pressKey(int k) {             // k = 0~2 對應 K1~K3
+  note(1200, 40);
+  showMessage(FACE_SURPRISED, "Got it!", "", 5);
+  sendEvent("button", KEY_TEXT[k], nullptr);
+}
+
+void updateButtons() {
+  static const uint8_t pins[4] = { PIN_K1, PIN_K2, PIN_K3, PIN_K4 };
+  static bool down[4] = { false, false, false, false };
+  static unsigned long lastChange[4] = { 0, 0, 0, 0 };
+  for (int i = 0; i < 4; i++) {
+    bool pressed = digitalRead(pins[i]) == LOW;
+    if (pressed != down[i] && millis() - lastChange[i] > 30) {   // 30ms 去彈跳
+      down[i] = pressed;
+      lastChange[i] = millis();
+      if (pressed) {
+        if (i == 3) localStop();
+        else pressKey(i);
+      }
+    }
+  }
+}
+
+void updateIR() {
+  if (!IrReceiver.decode()) return;
+  bool repeat = IrReceiver.decodedIRData.flags & IRDATA_FLAGS_IS_REPEAT;
+  uint16_t cmd = IrReceiver.decodedIRData.command;
+  IrReceiver.resume();
+  if (repeat) return;
+  switch (cmd) {                   // 常見 21 鍵小遙控器的按鍵碼
+    case 0x0C: pressKey(0); break; // 1
+    case 0x18: pressKey(1); break; // 2
+    case 0x5E: pressKey(2); break; // 3
+    case 0x16: localStop(); break; // 0
+    default: {
+      char detail[24];
+      snprintf(detail, sizeof detail, "IR 0x%02X", cmd);
+      sendEvent("ir", nullptr, detail);
+    }
+  }
+}
+
+// =====================================================================
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(PIN_FAN_IN1, OUTPUT);
+  pinMode(PIN_FAN_IN2, OUTPUT);
+  applyFan(0);
+  pinMode(PIN_TRIG, OUTPUT);
+  pinMode(PIN_ECHO, INPUT);
+  pinMode(PIN_K1, INPUT);
+  pinMode(PIN_K2, INPUT);
+  pinMode(PIN_K3, INPUT);
+  pinMode(PIN_K4, INPUT);
+  analogReadResolution(12);
+
+  pwmAttach(PIN_RED, CH_RED, 5000, 8);
+  pwmAttach(PIN_GREEN, CH_GREEN, 5000, 8);
+  pwmAttach(PIN_BLUE, CH_BLUE, 5000, 8);
+  writeRGB(0, 0, 0);
+  pwmAttach(PIN_SERVO, CH_SERVO, 50, 16);
+  servoAngle(90);
+
+  lcd.begin(16, 2);
+  lcd.clear();
+  showMessage(FACE_HAPPY, "DeskPal", "Hello!", 3);
+
+  dht.begin();
+  IrReceiver.begin(PIN_IR, DISABLE_LED_FEEDBACK);
+
+  prefs.begin("deskpal", false);
+  overheatThreshold = prefs.getFloat("thr", OVERHEAT_DEFAULT);
+
+  SerialBT.begin(BT_NAME);
+  note(988, 80); note(1319, 120);
+  Serial.println("DeskPal ready. 輸入 help 看指令");
+}
+
+void loop() {
+  static String btBuf, usbBuf;
+  static unsigned long lastTelemetry = 0;
+
+  bool now = SerialBT.hasClient();
+  if (now != btConnected) {
+    btConnected = now;
+    if (btConnected) {
+      showMessage(FACE_HAPPY, "Connected!", "Hi there", 3);
+      note(1319, 80);
+    } else {
+      showMessage(FACE_SLEEPY, "Bye~", "", 3);
+    }
+  }
+
+  if (btConnected) readLines(SerialBT, btBuf);
+  readLines(Serial, usbBuf);
+
+  updateSensors();
+  updateFanTimer();
+  updateAlarm();
+  updateLight();
+  updateButtons();
+  updateIR();
+  updateLcd();
+
+  if (btConnected && millis() - lastTelemetry >= TELEMETRY_MS) {
+    lastTelemetry = millis();
+    sendTelemetry();
+  }
+  delay(5);
+}

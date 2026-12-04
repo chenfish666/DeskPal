@@ -1,0 +1,54 @@
+# 每次 push 都自動編譯：ESP32 韌體（2.x 與 3.x 核心各一次）＋ Android App。
+# App 的 APK 會放在這次執行的 Artifacts，可以直接下載裝到手機。
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  firmware:
+    name: ESP32 韌體 (core ${{ matrix.core }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        core: ["2.0.17", "3.3.13", "4.0.0"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/compile-sketches@v1
+        with:
+          fqbn: esp32:esp32:esp32
+          platforms: |
+            - name: esp32:esp32
+              source-url: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+              version: ${{ matrix.core }}
+          libraries: |
+            - name: LiquidCrystal
+            - name: DHT sensor library
+            - name: Adafruit Unified Sensor
+            - name: ArduinoJson
+            - name: IRremote
+          sketch-paths: |
+            - firmware/DeskPal
+          enable-warnings-report: true
+
+  android:
+    name: Android App
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - run: chmod +x gradlew && ./gradlew assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DeskPal-debug-apk
+          path: app/app/build/outputs/apk/debug/*.apk

@@ -1,0 +1,149 @@
+# DeskPal：桌邊 AI 夥伴
+
+微處理機實驗小專題。DeskPal 是一台放在書桌上的 ESP32 小裝置。你對著手機說話，它能回答，也能自己讀環境、動手：
+
+- 「房間會不會太熱？」：讀溫濕度後回答，LCD 換成對應的表情
+- 「我好熱」：開風扇、點頭，LCD 顯示 `Fan ON`
+- 「幫我調成讀書的燈光」：RGB 改成暖白色
+- 「我喜歡藍色」：記進 ESP32 的 Flash，斷電也不會忘
+- 按 K1～K3 或遙控器：不用打字，直接觸發 AI 回應
+- 超過 35°C：就算手機沒連線，ESP32 也會自己開風扇並發出警報
+
+## 系統架構
+
+```mermaid
+flowchart LR
+    U((使用者)) -- 語音 / 文字 --> APP
+    subgraph PHONE[Android 手機]
+        APP[DeskPal App<br/>對話、語音、工具迴圈]
+    end
+    APP <-- HTTPS --> CLAUDE[Claude API<br/>Opus 5.5・Tool Use]
+    APP <-- 藍牙序列埠<br/>一行一則 JSON --> ESP
+    subgraph DEV[ESP32 + ESK-300]
+        ESP[DeskPal 韌體<br/>自我介紹、執行工具、本地安全規則]
+        ESP --- S[DHT11・光敏・超音波]
+        ESP --- O[LCD 表情・RGB・風扇・伺服・蜂鳴器]
+        ESP --- I[按鍵 K1~K4・紅外線遙控]
+    end
+```
+
+裝置會**自我介紹**：手機一連上，ESP32 就送出它有哪些功能（工具清單），App 再把這份清單原封不動交給 Claude。要加新功能時只改韌體，App 不用動。
+
+```mermaid
+sequenceDiagram
+    participant U as 使用者
+    participant A as 手機 App
+    participant C as Claude
+    participant E as ESP32
+    U->>A: 「我好熱」
+    A->>C: 對話 + ESP32 的工具清單
+    C->>A: 呼叫 read_sensors
+    A->>E: call read_sensors
+    E-->>A: 30.5°C、濕度 70%
+    A->>C: 工具結果
+    C->>A: 呼叫 set_fan、show_on_lcd
+    A->>E: 開風扇 3 分鐘、LCD 顯示 hot 表情
+    E-->>A: ok
+    A->>C: 工具結果
+    C->>A: 「現在 30.5 度，幫你開風扇了」
+    A->>U: 顯示並念出來
+```
+
+## 資料夾
+
+| 路徑 | 內容 |
+|---|---|
+| `firmware/DeskPal/` | ESP32 Arduino 程式。`config.h` 設腳位，`device_info.h` 是工具清單，`faces.h` 是 LCD 表情 |
+| `app/` | Android App（Kotlin、Jetpack Compose） |
+| `docs/protocol.md` | 手機與 ESP32 之間的藍牙協定 |
+| `tools/make_faces.py` | 畫 LCD 表情、產生 `faces.h` |
+| `.github/workflows/build.yml` | 每次 push 自動編譯韌體與 App |
+
+## 硬體接線
+
+Woody ESP32 開發輔助板 1.1 + 盛群 ESK-300 實驗板。腳位沿用課堂範例，改腳位請改 `firmware/DeskPal/config.h`。
+
+| 模組 | GPIO | 備註 |
+|---|---|---|
+| LCD1602（4-bit） | RS 4、E 16、D4 17、D5 5、D6 18、D7 19 | RW 接 GND |
+| DHT11 | 32 | |
+| HC-SR04 | Trig 12、Echo 13 | |
+| RGB LED | R 25、G 26、B 27 | ESK-300 是共陽極 |
+| H 橋風扇 | IN1 23、IN2 22 | IN3 接 GND |
+| 蜂鳴器 | 15 | |
+| SG90 伺服 | 14 | |
+| 紅外線接收 | 21 | |
+| 光敏電阻 | 33 | 一定要接 ADC1，藍牙開著時 ADC2 不能用 |
+| 按鍵 K1～K4 | 34、35、36、39 | 只能輸入、按下為 LOW |
+
+所有模組共地。GPIO 0、2 是開機腳，不要接。
+
+## 快速開始
+
+### 1. 燒錄 ESP32
+
+1. Arduino IDE 安裝 ESP32 開發板（esp32 by Espressif），開發板選 **ESP32 Dev Module**。
+2. 程式庫管理員安裝：**LiquidCrystal**、**DHT sensor library**（Adafruit）、**ArduinoJson**（7.x）、**IRremote**（4.x）。
+3. 打開 `firmware/DeskPal/DeskPal.ino` 上傳。
+4. 先不用 App 測試：手機藍牙和 `DeskPal` 配對，用 **Serial Bluetooth Terminal** 連線，輸入 `test`，燈、聲音、伺服、表情會跑一輪。其他指令見 [docs/protocol.md](docs/protocol.md)。
+
+> 如果顯示 `Sketch too big`，到「工具 → Partition Scheme」選 **Huge APP**。
+
+### 2. 安裝 App
+
+最簡單：到 GitHub 的 **Actions** 頁面，點最新一次成功的 **Build**，下載 `DeskPal-debug-apk`，解壓後把 APK 傳到手機安裝（要允許「安裝未知應用程式」）。
+
+或用 Android Studio 打開 `app/` 資料夾，接上手機按 Run。
+
+App 只支援 Android：iPhone 不支援傳統藍牙序列埠，Serial Bluetooth Terminal 也只有 Android 版。
+
+### 3. 設定 Claude API key
+
+1. 到 [Claude Console](https://console.anthropic.com/) 建立 API key。
+2. App 第一次打開會跳出設定，貼上 key。key 只存在這支手機，**不要把 key 寫進程式或 commit 到 GitHub**。
+3. 模型預設 `claude-opus-5-5`；思考程度預設「快」，回應最快也最省。
+
+### 4. 開始
+
+1. 手機藍牙先和 `DeskPal` 配對（第一次）。
+2. App 按「連線」選 DeskPal，出現「已連上 DeskPal（10 個工具）」。
+3. 按 🎤 說話，或直接打字。
+
+## 加一個新功能
+
+例如要加「讀取 TC77 溫度」：
+
+1. 在 `device_info.h` 的 `tools` 加一個工具，寫好 `name`、`description`、`input_schema`。
+2. 在 `DeskPal.ino` 的 `runTool()` 加上 `if (tool == "...") { ... }`，回傳 `""` 代表成功，否則回傳錯誤訊息。
+3. 重新燒錄。App 連上後會自動拿到新工具，不用改 App。
+
+## 安全設計
+
+AI 下的每個指令，ESP32 都會先檢查再執行：
+
+- 數值超出範圍就拒絕或夾住，並回報給 Claude
+- AI 開的風扇最多 10 分鐘自動停
+- 溫度超過門檻（預設 35°C），ESP32 自己開風扇、亮紅燈、發警報，**不需要手機或網路**；降溫前 AI 也關不掉
+- K4 或遙控器 0 是實體停止鍵，不經過 AI
+
+## 分工
+
+| 組員 | 負責 |
+|---|---|
+| 組員 A | Android App：Claude 工具迴圈、藍牙連線、語音輸入與朗讀、介面 |
+| 組員 B | ESP32 韌體：模組接線測試、LCD 表情、工具執行、本地安全規則 |
+| 兩人共同 | 藍牙協定（`docs/protocol.md`）、整合測試與 Demo、報告與簡報 |
+
+兩邊可以同時開工：韌體端用 Serial Bluetooth Terminal 照 `docs/protocol.md` 手動送 JSON 測試；App 端可以先不接硬體，Claude 會收到「裝置沒有連線」的工具結果。
+
+## 費用
+
+預設用 Claude Opus 5.5（輸入 US$4、輸出 US$20／百萬 token），並開啟提示快取。一次問答（含 2～3 次工具呼叫）大約 US$0.02～0.06，US$100 額度足夠開發與 Demo。「有人靠近時主動打招呼」每觸發一次就呼叫一次 API，預設關閉。
+
+## 參考資料
+
+- Meta [Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk)（Apache 2.0）：「裝置自己上報功能清單給 AI」的想法參考它的 `link.register` 協定；本專題的程式與協定為自行設計，未使用其程式碼。
+- Anthropic [Tool use 文件](https://docs.claude.com/en/docs/agents-and-tools/tool-use/overview) 與 [anthropic-java SDK](https://github.com/anthropics/anthropic-sdk-java)
+- Espressif [Arduino-ESP32](https://github.com/espressif/arduino-esp32)：BluetoothSerial、LEDC、Preferences
+- Kai Morich，[Serial Bluetooth Terminal](https://play.google.com/store/apps/details?id=de.kai_morich.serial_bluetooth_terminal)：課堂使用的藍牙序列埠測試 App
+- 程式庫：[ArduinoJson](https://arduinojson.org/)、[IRremote](https://github.com/Arduino-IRremote/Arduino-IRremote)、[DHT sensor library](https://github.com/adafruit/DHT-sensor-library)、LiquidCrystal
