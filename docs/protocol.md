@@ -53,6 +53,7 @@ sequenceDiagram
 | `overheat_clear` | 溫度降回門檻 − 2°C | 不會 |
 | `fan_auto_off` | AI 開的風扇時間到 | 不會 |
 | `auto_fan` | 溫控風扇自己開或關了風扇 | 不會 |
+| `watch` | `set_watch` 監看的數值跨過門檻（同一個監看最少間隔 15 秒；AI 忙的時候先等著） | 會 |
 | `ir` | 遙控器的其他按鍵，`detail` 是按鍵碼（例如 `IR 0x45`），可用來設定 `config.h` 的 `IR_KEY_*` | 不會 |
 
 ## 工具
@@ -64,9 +65,10 @@ sequenceDiagram
 | `read_sensors` | 無 | |
 | `set_light` | `r` `g` `b`（0～255）、`effect` | 數值夾在 0～255；過熱時先閃紅燈 |
 | `set_fan` | `mode`、`seconds` | 秒數 1～600，時間到自動停；過熱時不能關 |
+| `set_watch` | `sensor`、`enabled`、`threshold` | 每種感測值一個門檻；只存在記憶體，重開機就清掉 |
 | `set_auto_fan` | `enabled`、`on_c`、`off_c`、`alarm`（開風扇時同時閃紅燈、叫） | `on_c` 15～45°C；`off_c` 不能比 `on_c` 高、最多低 10 度；設定存在 Flash；K4 會取消 |
 | `move_servo`（選配，`HAS_SERVO = 1` 才有） | `gesture` 或 `angle` | 角度 10～170 |
-| `play_sound` | `pattern` | 只接受固定的幾種音效 |
+| `play_sound` | `pattern` | 只接受固定的幾種音效；`loop` 持續叫到 `stop` 或 K4 |
 | `show_on_lcd` | `face`、`line1`、`line2`、`seconds` | 拿掉中文等 LCD 顯示不了的字；長度截斷 |
 | `remember` / `forget` / `recall` | `key`、`value` | 最多 20 筆、1.5 KB，存在 Flash |
 | `set_alarm_threshold` | `temp_c` | 只能 28～45°C |

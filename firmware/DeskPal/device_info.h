@@ -30,9 +30,14 @@ inline String buildGuide() {
 #if HAS_IR
   g += "遙控器 1/2/3 和 K1/K2/K3 相同。";
 #endif
-  g += "\n溫控風扇：使用者要「幾度以上開風扇、幾度以下關」這種持續生效的規則時，用 set_auto_fan 交給裝置自己執行"
-       "（你只有在使用者說話或有事件時才會被叫到，沒辦法自己盯著溫度）。使用者要風扇開的時候同時亮紅燈、叫，就把 alarm 設成 true；"
-       "之後要加或改條件，再呼叫一次 set_auto_fan，只給要改的欄位。使用者明確說要改過熱門檻時，用 set_alarm_threshold 照改。";
+  g += "\n使用者訂的規則：使用者說「某個數值到幾以上或以下時要做什麼」（例如 29 度以上開風扇、亮紅燈、叫，29 度以下全部關掉）時，"
+       "先用 set_watch 請裝置盯著那個數值，因為你只有在使用者說話或有事件時才會被叫到，沒辦法自己盯著。"
+       "set_watch 的結果會告訴你現在在門檻哪一邊，條件已經成立就馬上照規則做一次。"
+       "之後數值跨過門檻，你會收到「[裝置事件] 監看…」，這時照使用者在這段對話訂的規則，用工具把該做的事全部做完，再用一句話回報。"
+       "能用的動作不限：set_fan（seconds 給 600）、set_light、play_sound（要一直叫用 loop，停止用 stop）、show_on_lcd 都可以任意組合。"
+       "使用者之後加條件或改條件就照新的做，條件正成立的話馬上補做；門檻有變才重設 set_watch。"
+       "收到監看事件、但這段對話裡沒有對應的規則時，用 set_watch 把那個監看取消，不用做別的事。"
+       "只有使用者明確要「手機沒連線也有效」時才改用 set_auto_fan。使用者明確說要改過熱門檻時，用 set_alarm_threshold 照改。";
   g += "\n本地安全規則（你無法關閉）：溫度超過過熱門檻時，裝置會自己開風扇、閃紅燈並叫，要降到門檻以下 2 度才會自動解除並關風扇；"
        "解除之前你不能關風扇，K4 也只能把警報靜音。你用 set_fan 開的風扇最多 600 秒會自動停";
 #if HAS_SERVO
@@ -49,7 +54,7 @@ const char REGISTER_JSON[] PROGMEM = R"JSON(
 {
  "type": "register",
  "device": "DeskPal",
- "firmware": "1.3.1",
+ "firmware": "1.4.0",
  "tools": [
   {
    "name": "read_sensors",
@@ -83,6 +88,19 @@ const char REGISTER_JSON[] PROGMEM = R"JSON(
    }
   },
   {
+   "name": "set_watch",
+   "description": "請裝置盯著一個數值。數值跨過 threshold（升到以上，或降到以下）時，你會收到一則「[裝置事件] 監看…」訊息，再由你照使用者訂的規則用其他工具處理。每種 sensor 一次只有一個門檻，再設一次會蓋掉舊的。enabled=false 取消；sensor 給 all 加 enabled=false 取消全部。結果的 state 是現在在門檻哪一邊（at_or_above 或 below）。手機連線時才有效，裝置重開機後要重設。",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "sensor": {"type": "string", "enum": ["temp_c", "humidity", "light_pct", "distance_cm", "all"]},
+     "enabled": {"type": "boolean"},
+     "threshold": {"type": "number"}
+    },
+    "required": ["sensor", "enabled"]
+   }
+  },
+  {
    "name": "set_auto_fan",
    "description": "溫控風扇，由裝置自己執行（手機沒連線也有效，斷電後還記得）：溫度到 on_c 以上自動開風扇，低於 off_c 自動關。off_c 不給就等於 on_c。alarm=true 時，風扇轉的期間同時閃紅燈、蜂鳴器每秒叫一聲，風扇停就跟著停；不給就是安靜地開關。已經開著溫控時可以只給要改的欄位。enabled=false 取消溫控。使用者說「幾度以上開風扇、幾度以下關」時用這個。",
    "input_schema": {
@@ -109,11 +127,11 @@ const char REGISTER_JSON[] PROGMEM = R"JSON(
   },
   {
    "name": "play_sound",
-   "description": "蜂鳴器發出聲音。beep 短嗶、double 兩聲、success 上升音(完成)、error 下降音(失敗)、alert 提醒、melody 一小段旋律。",
+   "description": "蜂鳴器發出聲音。beep 短嗶、double 兩聲、success 上升音(完成)、error 下降音(失敗)、alert 提醒、melody 一小段旋律、loop 持續每秒叫一聲(直到 stop 或使用者按 K4)、stop 停止 loop。",
    "input_schema": {
     "type": "object",
     "properties": {
-     "pattern": {"type": "string", "enum": ["beep", "double", "success", "error", "alert", "melody"]}
+     "pattern": {"type": "string", "enum": ["beep", "double", "success", "error", "alert", "melody", "loop", "stop"]}
     },
     "required": ["pattern"]
    }

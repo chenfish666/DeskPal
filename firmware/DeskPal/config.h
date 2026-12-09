@@ -83,3 +83,4 @@
 #define LCD_MSG_DEFAULT_S 15      // AI 寫到 LCD 的訊息預設顯示幾秒
 #define APPROACH_CM       50      // 有人靠近的距離
 #define APPROACH_COOLDOWN 60000   // 靠近事件最少間隔 60 秒，避免一直呼叫 AI
+#define WATCH_MIN_MS      15000   // 同一個監看最少隔 15 秒才再通知 AI（數值在門檻上下晃時不會一直呼叫）

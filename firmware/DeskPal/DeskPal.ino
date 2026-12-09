@@ -59,6 +59,22 @@ float autoOnC = 0, autoOffC = 0;  // 溫度到 autoOnC 以上開風扇，低於 
 bool fanByThermo = false;         // 現在轉的風扇是不是溫控開的
 bool autoAlarm = false;           // 溫控開風扇的期間要不要同時閃紅燈、叫
 
+// ---------------- 監看（set_watch）：數值跨過門檻時通知 AI，要做什麼由 AI 照使用者的規則決定 ----------------
+enum { W_TEMP, W_HUM, W_LIGHT, W_DIST, W_COUNT };
+const char* const W_NAMES[W_COUNT] = { "temp_c", "humidity", "light_pct", "distance_cm" };
+const char* const W_LABEL[W_COUNT] = { "溫度", "濕度", "亮度", "距離" };
+const char* const W_UNIT[W_COUNT] = { "°C", "%", "%", "cm" };
+struct Watch {
+  bool on;
+  float threshold;
+  bool above;                     // 上次通知 AI 時，數值是不是在門檻以上
+  unsigned long lastSent;         // 0 = 還沒通知過
+};
+Watch watches[W_COUNT];
+bool aiBusy = false;              // AI 正在聽或正在回答，這時送事件會被 App 略過
+unsigned long aiBusySince = 0;
+bool buzzLoop = false;            // play_sound loop：持續每秒叫一聲
+
 // ---------------- RGB ----------------
 enum LightEffect { FX_SOLID, FX_BREATHE, FX_BLINK, FX_RAINBOW };
 uint8_t lightR = 0, lightG = 0, lightB = 0;
@@ -272,6 +288,8 @@ void fillSensors(JsonObject out) {
     out["auto_fan_off_c"] = autoOffC;
     out["auto_fan_alarm"] = autoAlarm;
   }
+  for (int i = 0; i < W_COUNT; i++)
+    if (watches[i].on) out["watches"][W_NAMES[i]] = watches[i].threshold;
 }
 
 void sendTelemetry() {
@@ -342,6 +360,39 @@ String runTool(const String& tool, JsonObject in, JsonObject out) {
     if (m != 0) out["auto_off_in_s"] = sec;
     if (m == 0 && autoFan && tempC >= autoOnC)
       out["note"] = "溫控風扇開著而且溫度還在設定值以上，風扇馬上會再自動開；要停請先用 set_auto_fan 取消溫控";
+    return "";
+  }
+
+  if (tool == "set_watch") {
+    String sensor = in["sensor"] | "";
+    if (!in["enabled"].is<bool>()) return "enabled 要是 true 或 false";
+    bool en = in["enabled"];
+    if (sensor == "all") {
+      if (en) return "sensor 給 all 只能搭配 enabled=false（取消全部監看）";
+      for (int k = 0; k < W_COUNT; k++) watches[k].on = false;
+      out["cleared"] = "all";
+      return "";
+    }
+    int i = -1;
+    for (int k = 0; k < W_COUNT; k++) if (sensor == W_NAMES[k]) i = k;
+    if (i < 0) return "sensor 只能是 temp_c / humidity / light_pct / distance_cm / all";
+    if (!en) {
+      watches[i].on = false;
+      out["cleared"] = sensor;
+      return "";
+    }
+    if (!in["threshold"].is<float>()) return "要監看請給 threshold（門檻數值）";
+    float v = watchValue(i);
+    Watch& w = watches[i];
+    w.on = true;
+    w.threshold = in["threshold"];
+    w.above = !isnan(v) && v >= w.threshold;
+    w.lastSent = 0;
+    out["sensor"] = sensor;
+    out["threshold"] = w.threshold;
+    if (isnan(v)) out["now"] = nullptr;
+    else out["now"] = roundf(v * 10) / 10.0;
+    out["state"] = w.above ? "at_or_above" : "below";
     return "";
   }
 
@@ -420,7 +471,9 @@ String runTool(const String& tool, JsonObject in, JsonObject out) {
     else if (p == "melody") {
       const int mel[] = { 523, 587, 659, 523, 659, 784 };
       for (int f : mel) { note(f, 140); delay(30); }
-    } else return "pattern 只能是 beep/double/success/error/alert/melody";
+    } else if (p == "loop") buzzLoop = true;
+    else if (p == "stop") { buzzLoop = false; noTone(PIN_BUZZER); }
+    else return "pattern 只能是 beep/double/success/error/alert/melody/loop/stop";
     out["pattern"] = p;
     return "";
   }
@@ -552,6 +605,8 @@ void handleLine(String line) {
     sendJson(pong);
   } else if (type == "ai_state") {
     String st = doc["state"] | "";
+    aiBusy = st == "thinking" || st == "listening";
+    aiBusySince = millis();
     if (st == "thinking") {
       showMessage(FACE_THINK, "Thinking...", "", 60);
       thinkingShown = true;
@@ -614,6 +669,43 @@ void checkOverheat() {
     noTone(PIN_BUZZER);
     if (fanByAuto) { applyFan(0); fanByAuto = false; }
     sendEvent("overheat_clear", nullptr, "溫度恢復正常，自動關閉風扇");
+  }
+}
+
+// 監看用的讀值；還沒有讀值時是 NAN。距離 -1（前面沒東西）當成很遠
+float watchValue(int i) {
+  switch (i) {
+    case W_TEMP: return tempC;
+    case W_HUM: return humidity;
+    case W_LIGHT: return lightPct;
+    default: return distanceCm < 0 ? 9999 : distanceCm;
+  }
+}
+
+// 數值跨過門檻就送一則有 text 的事件，App 會轉給 Claude 處理
+void checkWatches() {
+  unsigned long now = millis();
+  if (aiBusy && now - aiBusySince > 60000) aiBusy = false;   // App 一直沒回報忙完，不要永遠卡住
+  if (!btConnected || aiBusy) return;                        // 等連上、等 AI 忙完再通知，事件才不會被丟掉
+  for (int i = 0; i < W_COUNT; i++) {
+    Watch& w = watches[i];
+    float v = watchValue(i);
+    if (!w.on || isnan(v)) continue;
+    bool above = v >= w.threshold;
+    if (above == w.above) continue;
+    if (w.lastSent && now - w.lastSent < WATCH_MIN_MS) continue;
+    w.above = above;
+    w.lastSent = now ? now : 1;
+    char text[120];
+    if (i == W_DIST && distanceCm < 0)
+      snprintf(text, sizeof text, "監看：距離偵測不到東西了，已經在 %g cm 以上", w.threshold);
+    else
+      snprintf(text, sizeof text, above ? "監看：%s現在 %.1f%s，已經到 %g%s 以上" : "監看：%s現在 %.1f%s，已經低於 %g%s",
+               W_LABEL[i], v, W_UNIT[i], w.threshold, W_UNIT[i]);
+    sendEvent("watch", text);
+    aiBusy = true;                // 一次只送一則，等 AI 處理完再送下一則
+    aiBusySince = now;
+    return;
   }
 }
 
@@ -684,7 +776,7 @@ void updateFanTimer() {
 
 void updateAlarm() {
   static unsigned long last = 0;
-  bool on = (overheat && !alarmMuted) || (autoAlarm && fanByThermo);
+  bool on = (overheat && !alarmMuted) || (autoAlarm && fanByThermo) || buzzLoop;
   if (!on) return;
   if (millis() - last >= 1000) {
     last = millis();
@@ -744,6 +836,7 @@ const char* const KEY_TEXT[3] = {
 };
 
 void localStop() {                 // K4 / 遙控器 0：本地停止，不經過 AI
+  buzzLoop = false;
   if (overheat) {
     alarmMuted = true;
     noTone(PIN_BUZZER);
@@ -868,6 +961,7 @@ void loop() {
       note(1319, 80);
     } else {
       showMessage(FACE_SLEEPY, "Bye~", "", 3);
+      aiBusy = false;
     }
   }
 
@@ -876,6 +970,7 @@ void loop() {
 
   updateSensors();
   updateFanTimer();
+  checkWatches();
   updateAlarm();
   updateLight();
   updateButtons();
