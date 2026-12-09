@@ -43,7 +43,7 @@ const char REGISTER_JSON[] PROGMEM = R"JSON(
 {
  "type": "register",
  "device": "DeskPal",
- "firmware": "1.2.0",
+ "firmware": "1.2.1",
  "tools": [
   {
    "name": "read_sensors",

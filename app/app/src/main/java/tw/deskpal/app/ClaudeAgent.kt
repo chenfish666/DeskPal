@@ -52,8 +52,27 @@ class ClaudeAgent {
     private var client: AnthropicClient? = null
     private var clientKey: String? = null
     private val history = mutableListOf<MessageParam>()
+    private var lastSetup: String? = null
 
     fun reset() = history.clear()
+
+    /**
+     * 把紀錄裡 Claude 的思考區塊拿掉。思考區塊綁定當時的 system、工具清單和模型，
+     * 這些一變（例如裝置剛連上或斷線）再把舊的送回去，API 會回 400。
+     */
+    private fun dropThinking() {
+        for (i in history.indices) {
+            val m = history[i]
+            if (!m.isAssistant() || !m.content().isContentBlockParams()) continue
+            val blocks = m.content().asContentBlockParams()
+            val kept = blocks.filterNot { it.isThinking() || it.isRedactedThinking() }
+            if (kept.size != blocks.size) {
+                history[i] = MessageParam.ofAssistantOfContentBlockParams(
+                    kept.ifEmpty { listOf(ContentBlockParam.ofText("（沒有回答）")) }
+                )
+            }
+        }
+    }
 
     private fun clientFor(key: String): AnthropicClient {
         val c = client
@@ -75,6 +94,11 @@ class ClaudeAgent {
         val api = clientFor(cfg.apiKey)
         val tools = buildTools(device)
         val system = buildSystem(device)
+        val setup = "${cfg.model}\n$system\n${device?.tools}"
+        if (setup != lastSetup) {
+            dropThinking()
+            lastSetup = setup
+        }
         val mark = history.size
         history.add(userText(userText))
         try {
@@ -171,6 +195,13 @@ class ClaudeAgent {
             append("以下是裝置自己提供的說明（裝置名稱 ${device.name}，韌體 ${device.firmware}）：\n")
             append("<device_guide>\n${device.guide}\n</device_guide>")
         }
+        append(
+            "\n\n" + """
+            使用者在這段對話裡訂下的規矩（例如「從現在開始…」「以後都…」「不要再…」），效力高於上面的預設回應方式和裝置說明裡的建議。
+            規矩訂下之後，之後每一次回應都要照做，包含回應「[裝置事件]」的時候，一直到使用者改掉、取消或開新對話為止；新舊規矩衝突時以新的為準。
+            每次回應前先想一下這段對話裡有哪些規矩還有效。只有裝置的本地安全規則不會被使用者的規矩蓋過。
+            """.trimIndent()
+        )
     }
 
     private fun buildTools(device: DeviceInfo?): List<Tool> {

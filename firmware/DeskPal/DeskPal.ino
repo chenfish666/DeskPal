@@ -573,7 +573,12 @@ void updateSensors() {
     lastDht = now;
     float t = dht.readTemperature();
     float h = dht.readHumidity();
-    if (!isnan(t) && !isnan(h)) { tempC = t; humidity = h; }
+    // DHT11 偶爾會回一筆全是 0 的資料，檢查碼剛好也是 0，程式庫不會當成錯誤。
+    // DHT11 量不到 0% 濕度，所以濕度不合理的讀值整筆丟掉，沿用上一次的值
+    if (!isnan(t) && !isnan(h)) {
+      if (h >= 1 && h <= 100) { tempC = t; humidity = h; }
+      else Serial.printf("DHT bad frame t=%.1f h=%.1f\n", t, h);
+    }
     int raw = analogRead(PIN_CDS);
     lightPct = map(raw, 0, 4095, 0, 100);
 #if LIGHT_INVERT

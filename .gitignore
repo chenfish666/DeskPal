@@ -7,6 +7,7 @@ local.properties
 captures/
 *.apk
 *.keystore
+!app/app/debug.keystore
 
 # 其他
 .DS_Store

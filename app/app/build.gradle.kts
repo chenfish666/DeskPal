@@ -12,8 +12,18 @@ android {
         applicationId = "tw.deskpal.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
+    }
+
+    // debug 版用 repo 裡固定的金鑰簽章，新版 APK 才能直接蓋過舊版安裝（不用先移除、重填 API key）
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
