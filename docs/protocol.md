@@ -52,6 +52,7 @@ sequenceDiagram
 | `overheat` | 溫度超過門檻，裝置自己開風扇並叫 | 會 |
 | `overheat_clear` | 溫度降回門檻 − 2°C | 不會 |
 | `fan_auto_off` | AI 開的風扇時間到 | 不會 |
+| `auto_fan` | 溫控風扇自己開或關了風扇 | 不會 |
 | `ir` | 遙控器的其他按鍵，`detail` 是按鍵碼（例如 `IR 0x45`），可用來設定 `config.h` 的 `IR_KEY_*` | 不會 |
 
 ## 工具
@@ -63,6 +64,7 @@ sequenceDiagram
 | `read_sensors` | 無 | |
 | `set_light` | `r` `g` `b`（0～255）、`effect` | 數值夾在 0～255；過熱時先閃紅燈 |
 | `set_fan` | `mode`、`seconds` | 秒數 1～600，時間到自動停；過熱時不能關 |
+| `set_auto_fan` | `enabled`、`on_c`、`off_c` | `on_c` 15～45°C；`off_c` 不能比 `on_c` 高、最多低 10 度；設定存在 Flash；K4 會取消 |
 | `move_servo`（選配，`HAS_SERVO = 1` 才有） | `gesture` 或 `angle` | 角度 10～170 |
 | `play_sound` | `pattern` | 只接受固定的幾種音效 |
 | `show_on_lcd` | `face`、`line1`、`line2`、`seconds` | 拿掉中文等 LCD 顯示不了的字；長度截斷 |

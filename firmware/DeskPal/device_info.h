@@ -26,11 +26,14 @@ inline String buildGuide() {
 #if HAS_IR
   g += "、紅外線遙控器";
 #endif
-  g += "。\n按鍵：K1 = 想知道現在環境狀況；K2 = 覺得熱；K3 = 想聽一句鼓勵或冷笑話；K4 = 本地停止風扇與警報（不經過你）。";
+  g += "。\n按鍵：K1 = 想知道現在環境狀況；K2 = 覺得熱；K3 = 想聽一句鼓勵或冷笑話；K4 = 本地停止風扇與警報、取消溫控（不經過你）。";
 #if HAS_IR
   g += "遙控器 1/2/3 和 K1/K2/K3 相同。";
 #endif
-  g += "\n本地安全規則（你無法關閉）：溫度超過過熱門檻時，裝置會自己開風扇並叫，在溫度降下來之前你不能關風扇；你開的風扇最多 600 秒會自動停";
+  g += "\n溫控風扇：使用者要「幾度以上開風扇、幾度以下關」這種持續生效的規則時，用 set_auto_fan 交給裝置自己執行。"
+       "你只有在使用者說話或有事件時才會被叫到，沒辦法自己盯著溫度，所以不要答應「到時候我幫你開關」，也不要拿過熱門檻當溫控。";
+  g += "\n本地安全規則（你無法關閉）：溫度超過過熱門檻時，裝置會自己開風扇、閃紅燈並叫，要降到門檻以下 2 度才會自動解除並關風扇；"
+       "解除之前你不能關風扇，K4 也只能把警報靜音。過熱門檻是安全警報，平常維持 35 度左右。你用 set_fan 開的風扇最多 600 秒會自動停";
 #if HAS_SERVO
   g += "；伺服角度限制 10~170 度";
 #endif
@@ -43,7 +46,7 @@ const char REGISTER_JSON[] PROGMEM = R"JSON(
 {
  "type": "register",
  "device": "DeskPal",
- "firmware": "1.2.1",
+ "firmware": "1.3.0",
  "tools": [
   {
    "name": "read_sensors",
@@ -74,6 +77,19 @@ const char REGISTER_JSON[] PROGMEM = R"JSON(
      "seconds": {"type": "integer", "minimum": 1, "maximum": 600}
     },
     "required": ["mode"]
+   }
+  },
+  {
+   "name": "set_auto_fan",
+   "description": "溫控風扇，由裝置自己執行（手機沒連線也有效，斷電後還記得）：溫度到 on_c 以上自動開風扇，低於 off_c 自動關，不會叫也不會閃燈。off_c 不給就等於 on_c。enabled=false 取消溫控。使用者說「幾度以上開風扇、幾度以下關」時用這個。",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "enabled": {"type": "boolean"},
+     "on_c": {"type": "number", "minimum": 15, "maximum": 45},
+     "off_c": {"type": "number"}
+    },
+    "required": ["enabled"]
    }
   },
   {

@@ -53,6 +53,11 @@ int fanMode = 0;                  // 0 停、1 正轉、-1 反轉
 unsigned long fanUntil = 0;       // 0 = 不會自動停
 bool fanByAuto = false;           // 是不是過熱保護開的
 
+// ---------------- 溫控風扇（set_auto_fan）----------------
+bool autoFan = false;             // 有沒有開溫控
+float autoOnC = 0, autoOffC = 0;  // 溫度到 autoOnC 以上開風扇，低於 autoOffC 關
+bool fanByThermo = false;         // 現在轉的風扇是不是溫控開的
+
 // ---------------- RGB ----------------
 enum LightEffect { FX_SOLID, FX_BREATHE, FX_BLINK, FX_RAINBOW };
 uint8_t lightR = 0, lightG = 0, lightB = 0;
@@ -261,6 +266,10 @@ void fillSensors(JsonObject out) {
     out["fan_seconds_left"] = (long)(fanUntil - millis()) / 1000;
   out["overheat"] = overheat;
   out["threshold_c"] = overheatThreshold;
+  if (autoFan) {
+    out["auto_fan_on_c"] = autoOnC;
+    out["auto_fan_off_c"] = autoOffC;
+  }
 }
 
 void sendTelemetry() {
@@ -325,9 +334,44 @@ String runTool(const String& tool, JsonObject in, JsonObject out) {
     }
     applyFan(m);
     fanByAuto = false;
+    fanByThermo = false;
     fanUntil = m == 0 ? 0 : millis() + (unsigned long)sec * 1000UL;
     out["fan"] = fanName();
     if (m != 0) out["auto_off_in_s"] = sec;
+    if (m == 0 && autoFan && tempC >= autoOnC)
+      out["note"] = "溫控風扇開著而且溫度還在設定值以上，風扇馬上會再自動開；要停請先用 set_auto_fan 取消溫控";
+    return "";
+  }
+
+  if (tool == "set_auto_fan") {
+    if (!in["enabled"].is<bool>()) return "enabled 要是 true 或 false";
+    if (!in["enabled"].as<bool>()) {
+      autoFan = false;
+      prefs.putBool("af", false);
+      if (fanByThermo) { applyFan(0); fanByThermo = false; }
+      out["auto_fan"] = false;
+      out["fan"] = fanName();
+      return "";
+    }
+    if (!in["on_c"].is<float>()) return "要開溫控請給 on_c（幾度以上開風扇）";
+    float on = in["on_c"];
+    float off = in["off_c"] | on;
+    if (on < 15 || on > 45) return "on_c 只能在 15~45°C 之間";
+    if (off > on || off < on - 10) return "off_c 不能比 on_c 高，也不能低超過 10 度";
+    autoFan = true;
+    autoOnC = on;
+    autoOffC = off;
+    prefs.putBool("af", true);
+    prefs.putFloat("afOn", on);
+    prefs.putFloat("afOff", off);
+    checkAutoFan();               // 馬上套用一次，不用等下一次量溫度
+    out["auto_fan"] = true;
+    out["on_c"] = on;
+    out["off_c"] = off;
+    out["fan"] = fanName();
+    if (overheat) out["note"] = "過熱保護中，風扇先由過熱保護控制";
+    else if (on >= overheatThreshold)
+      out["note"] = "on_c 沒有低於過熱門檻，到這個溫度會先觸發過熱警報（會叫）；可以用 set_alarm_threshold 把門檻調高";
     return "";
   }
 
@@ -551,6 +595,7 @@ void checkOverheat() {
     alarmMuted = false;
     applyFan(1);
     fanByAuto = true;
+    fanByThermo = false;
     fanUntil = 0;
     char text[120];
     snprintf(text, sizeof text,
@@ -562,6 +607,21 @@ void checkOverheat() {
     noTone(PIN_BUZZER);
     if (fanByAuto) { applyFan(0); fanByAuto = false; }
     sendEvent("overheat_clear", nullptr, "溫度恢復正常，自動關閉風扇");
+  }
+}
+
+// 溫控風扇：裝置自己開關，不叫、不閃燈，也不會呼叫 AI
+void checkAutoFan() {
+  if (!autoFan || overheat || isnan(tempC)) return;
+  if (fanMode == 0 && tempC >= autoOnC) {
+    applyFan(1);
+    fanUntil = 0;
+    fanByThermo = true;
+    sendEvent("auto_fan", nullptr, "溫控：溫度到了，開風扇");
+  } else if (fanByThermo && tempC < autoOffC) {
+    applyFan(0);
+    fanByThermo = false;
+    sendEvent("auto_fan", nullptr, "溫控：溫度降下來了，關風扇");
   }
 }
 
@@ -585,6 +645,7 @@ void updateSensors() {
     lightPct = 100 - lightPct;
 #endif
     checkOverheat();
+    checkAutoFan();
   }
 
   if (now - lastDist >= DIST_PERIOD_MS) {
@@ -682,7 +743,14 @@ void localStop() {                 // K4 / 遙控器 0：本地停止，不經�
   } else {
     applyFan(0);
     fanUntil = 0;
-    sendEvent("button", nullptr, "K4：停止風扇");
+    fanByThermo = false;
+    if (autoFan) {                 // 不取消的話，溫度還高時風扇馬上又會自己開
+      autoFan = false;
+      prefs.putBool("af", false);
+      sendEvent("button", nullptr, "K4：停止風扇，溫控已取消");
+    } else {
+      sendEvent("button", nullptr, "K4：停止風扇");
+    }
   }
   note(600, 80);
 }
@@ -713,6 +781,10 @@ void updateButtons() {
 #if HAS_IR
 void updateIR() {
   if (!IrReceiver.decode()) return;
+  if (IrReceiver.decodedIRData.protocol == UNKNOWN) {   // 雜訊或不是 NEC 格式的訊號，不理它
+    IrReceiver.resume();
+    return;
+  }
   bool repeat = IrReceiver.decodedIRData.flags & IRDATA_FLAGS_IS_REPEAT;
   uint16_t cmd = IrReceiver.decodedIRData.command;
   IrReceiver.resume();
@@ -766,6 +838,9 @@ void setup() {
 
   prefs.begin("deskpal", false);
   overheatThreshold = prefs.getFloat("thr", OVERHEAT_DEFAULT);
+  autoFan = prefs.getBool("af", false);
+  autoOnC = prefs.getFloat("afOn", 0);
+  autoOffC = prefs.getFloat("afOff", 0);
 
   SerialBT.begin(BT_NAME);
   note(988, 80); note(1319, 120);
