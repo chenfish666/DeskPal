@@ -57,6 +57,7 @@ bool fanByAuto = false;           // 是不是過熱保護開的
 bool autoFan = false;             // 有沒有開溫控
 float autoOnC = 0, autoOffC = 0;  // 溫度到 autoOnC 以上開風扇，低於 autoOffC 關
 bool fanByThermo = false;         // 現在轉的風扇是不是溫控開的
+bool autoAlarm = false;           // 溫控開風扇的期間要不要同時閃紅燈、叫
 
 // ---------------- RGB ----------------
 enum LightEffect { FX_SOLID, FX_BREATHE, FX_BLINK, FX_RAINBOW };
@@ -269,6 +270,7 @@ void fillSensors(JsonObject out) {
   if (autoFan) {
     out["auto_fan_on_c"] = autoOnC;
     out["auto_fan_off_c"] = autoOffC;
+    out["auto_fan_alarm"] = autoAlarm;
   }
 }
 
@@ -353,21 +355,26 @@ String runTool(const String& tool, JsonObject in, JsonObject out) {
       out["fan"] = fanName();
       return "";
     }
-    if (!in["on_c"].is<float>()) return "要開溫控請給 on_c（幾度以上開風扇）";
-    float on = in["on_c"];
-    float off = in["off_c"] | on;
+    // 已經開著溫控時，沒給的欄位沿用原本的設定
+    float on = in["on_c"] | (autoFan ? autoOnC : NAN);
+    if (isnan(on)) return "要開溫控請給 on_c（幾度以上開風扇）";
+    float off = in["off_c"] | (in["on_c"].is<float>() ? on : autoOffC);
+    bool alarm = in["alarm"] | (autoFan ? autoAlarm : false);
     if (on < 15 || on > 45) return "on_c 只能在 15~45°C 之間";
     if (off > on || off < on - 10) return "off_c 不能比 on_c 高，也不能低超過 10 度";
     autoFan = true;
     autoOnC = on;
     autoOffC = off;
+    autoAlarm = alarm;
     prefs.putBool("af", true);
+    prefs.putBool("afAl", alarm);
     prefs.putFloat("afOn", on);
     prefs.putFloat("afOff", off);
     checkAutoFan();               // 馬上套用一次，不用等下一次量溫度
     out["auto_fan"] = true;
     out["on_c"] = on;
     out["off_c"] = off;
+    out["alarm"] = alarm;
     out["fan"] = fanName();
     if (overheat) out["note"] = "過熱保護中，風扇先由過熱保護控制";
     else if (on >= overheatThreshold)
@@ -677,7 +684,8 @@ void updateFanTimer() {
 
 void updateAlarm() {
   static unsigned long last = 0;
-  if (!overheat || alarmMuted) return;
+  bool on = (overheat && !alarmMuted) || (autoAlarm && fanByThermo);
+  if (!on) return;
   if (millis() - last >= 1000) {
     last = millis();
     tone(PIN_BUZZER, 2000, 200);     // 每秒叫一聲，不會卡住主迴圈
@@ -700,7 +708,7 @@ void updateLight() {
   unsigned long now = millis();
   if (now - last < 20) return;
   last = now;
-  if (overheat) {                          // 過熱：紅燈閃爍，蓋過 AI 設的燈
+  if (overheat || (autoAlarm && fanByThermo)) {   // 過熱或溫控警示：紅燈閃爍，蓋過 AI 設的燈
     writeRGB((now / 500) % 2 ? 255 : 0, 0, 0);
     return;
   }
@@ -841,6 +849,7 @@ void setup() {
   autoFan = prefs.getBool("af", false);
   autoOnC = prefs.getFloat("afOn", 0);
   autoOffC = prefs.getFloat("afOff", 0);
+  autoAlarm = prefs.getBool("afAl", false);
 
   SerialBT.begin(BT_NAME);
   note(988, 80); note(1319, 120);

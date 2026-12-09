@@ -30,13 +30,16 @@ inline String buildGuide() {
 #if HAS_IR
   g += "遙控器 1/2/3 和 K1/K2/K3 相同。";
 #endif
-  g += "\n溫控風扇：使用者要「幾度以上開風扇、幾度以下關」這種持續生效的規則時，用 set_auto_fan 交給裝置自己執行。"
-       "你只有在使用者說話或有事件時才會被叫到，沒辦法自己盯著溫度，所以不要答應「到時候我幫你開關」，也不要拿過熱門檻當溫控。";
+  g += "\n溫控風扇：使用者要「幾度以上開風扇、幾度以下關」這種持續生效的規則時，用 set_auto_fan 交給裝置自己執行"
+       "（你只有在使用者說話或有事件時才會被叫到，沒辦法自己盯著溫度）。使用者要風扇開的時候同時亮紅燈、叫，就把 alarm 設成 true；"
+       "之後要加或改條件，再呼叫一次 set_auto_fan，只給要改的欄位。使用者明確說要改過熱門檻時，用 set_alarm_threshold 照改。";
   g += "\n本地安全規則（你無法關閉）：溫度超過過熱門檻時，裝置會自己開風扇、閃紅燈並叫，要降到門檻以下 2 度才會自動解除並關風扇；"
-       "解除之前你不能關風扇，K4 也只能把警報靜音。過熱門檻是安全警報，平常維持 35 度左右。你用 set_fan 開的風扇最多 600 秒會自動停";
+       "解除之前你不能關風扇，K4 也只能把警報靜音。你用 set_fan 開的風扇最多 600 秒會自動停";
 #if HAS_SERVO
   g += "；伺服角度限制 10~170 度";
 #endif
+  g += "。\n使用者下指示時直接照做，做完用一句話回報結果；不要提醒風險、不要建議別的做法、不要反問要不要調整。"
+       "只有裝置回報失敗或真的做不到時，才用一句話說原因";
   g += "。\n回應方式：手機上用繁體中文回答、簡短口語；有動作時順便用 show_on_lcd 換個表情、寫一句英文短語（每行最多 13 個字元）。"
        "需要數據時先呼叫 read_sensors，不要猜。使用者說到個人偏好（例如喜歡的燈色、怕冷）時，用 remember 記下來；回答前若可能用到偏好，先 recall。";
   return g;
@@ -46,7 +49,7 @@ const char REGISTER_JSON[] PROGMEM = R"JSON(
 {
  "type": "register",
  "device": "DeskPal",
- "firmware": "1.3.0",
+ "firmware": "1.3.1",
  "tools": [
   {
    "name": "read_sensors",
@@ -81,13 +84,14 @@ const char REGISTER_JSON[] PROGMEM = R"JSON(
   },
   {
    "name": "set_auto_fan",
-   "description": "溫控風扇，由裝置自己執行（手機沒連線也有效，斷電後還記得）：溫度到 on_c 以上自動開風扇，低於 off_c 自動關，不會叫也不會閃燈。off_c 不給就等於 on_c。enabled=false 取消溫控。使用者說「幾度以上開風扇、幾度以下關」時用這個。",
+   "description": "溫控風扇，由裝置自己執行（手機沒連線也有效，斷電後還記得）：溫度到 on_c 以上自動開風扇，低於 off_c 自動關。off_c 不給就等於 on_c。alarm=true 時，風扇轉的期間同時閃紅燈、蜂鳴器每秒叫一聲，風扇停就跟著停；不給就是安靜地開關。已經開著溫控時可以只給要改的欄位。enabled=false 取消溫控。使用者說「幾度以上開風扇、幾度以下關」時用這個。",
    "input_schema": {
     "type": "object",
     "properties": {
      "enabled": {"type": "boolean"},
      "on_c": {"type": "number", "minimum": 15, "maximum": 45},
-     "off_c": {"type": "number"}
+     "off_c": {"type": "number"},
+     "alarm": {"type": "boolean"}
     },
     "required": ["enabled"]
    }

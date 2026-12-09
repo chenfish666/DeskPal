@@ -64,7 +64,7 @@ sequenceDiagram
 | `read_sensors` | 無 | |
 | `set_light` | `r` `g` `b`（0～255）、`effect` | 數值夾在 0～255；過熱時先閃紅燈 |
 | `set_fan` | `mode`、`seconds` | 秒數 1～600，時間到自動停；過熱時不能關 |
-| `set_auto_fan` | `enabled`、`on_c`、`off_c` | `on_c` 15～45°C；`off_c` 不能比 `on_c` 高、最多低 10 度；設定存在 Flash；K4 會取消 |
+| `set_auto_fan` | `enabled`、`on_c`、`off_c`、`alarm`（開風扇時同時閃紅燈、叫） | `on_c` 15～45°C；`off_c` 不能比 `on_c` 高、最多低 10 度；設定存在 Flash；K4 會取消 |
 | `move_servo`（選配，`HAS_SERVO = 1` 才有） | `gesture` 或 `angle` | 角度 10～170 |
 | `play_sound` | `pattern` | 只接受固定的幾種音效 |
 | `show_on_lcd` | `face`、`line1`、`line2`、`seconds` | 拿掉中文等 LCD 顯示不了的字；長度截斷 |
