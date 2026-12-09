@@ -6,7 +6,7 @@
 - 「我好熱」：開風扇，LCD 換成熱到冒汗的表情
 - 「幫我調成讀書的燈光」：RGB 改成暖白色
 - 「我喜歡藍色」：記進 ESP32 的 Flash，斷電也不會忘
-- 按 K1～K3：不用打字，直接觸發 AI 回應
+- 按 K1～K3（或遙控器 1～3）：不用打字，直接觸發 AI 回應
 - 超過 35°C：就算手機沒連線，ESP32 也會自己開風扇並發出警報
 
 ## 系統架構
@@ -21,10 +21,10 @@ flowchart LR
     APP <-- 藍牙序列埠<br/>一行一則 JSON --> ESP
     subgraph DEV[ESP32 + ESK-300]
         ESP[DeskPal 韌體<br/>自我介紹、執行工具、本地安全規則]
-        ESP --- S[DHT11・光敏・超音波]
+        ESP --- S[DHT11・光線・超音波]
         ESP --- O[LCD 表情・RGB・風扇・蜂鳴器]
-        ESP --- I[按鍵 K1~K4]
-        ESP -.- X[選配：伺服馬達・紅外線遙控]
+        ESP --- I[按鍵 K1~K4・紅外線遙控]
+        ESP -.- X[選配：伺服馬達]
     end
 ```
 
@@ -62,31 +62,52 @@ sequenceDiagram
 
 ## 硬體接線
 
-Woody ESP32 開發輔助板 1.1 + 盛群 ESK-300 實驗板。腳位沿用課堂範例，改腳位請改 `firmware/DeskPal/config.h`。
+Woody ESP32 開發輔助板 1.1 + 盛群 ESK-300 實驗板。改腳位請改 `firmware/DeskPal/config.h`。
 
-| 模組 | GPIO | 備註 |
-|---|---|---|
-| LCD1602（4-bit） | RS 4、E 16、D4 17、D5 5、D6 18、D7 19 | RW 接 GND |
-| DHT11 | 32 | |
-| HC-SR04 | Trig 12、Echo 13 | |
-| RGB LED | R 25、G 26、B 27 | ESK-300 是共陽極 |
-| H 橋風扇 | IN1 23、IN2 22 | IN3 接 GND |
-| 蜂鳴器 | 15 | |
-| SG90 伺服（選配） | 14 | 有接才把 `config.h` 的 `HAS_SERVO` 改成 1 |
-| 紅外線接收（選配） | 21 | 有接才把 `HAS_IR` 改成 1，並安裝 IRremote 程式庫 |
-| 光敏電阻 | 33 | 一定要接 ADC1，藍牙開著時 ADC2 不能用 |
-| 按鍵 K1～K4 | 34、35、36、39 | 只能輸入、按下為 LOW |
+| 元件 | 實驗板上的位置 | 接到 ESP32 | 備註 |
+|---|---|---|---|
+| LCD1602 | LCD 模組 | RS→4、E→16、D4→17、D5→5、D6→18、D7→19 | 其他腳見下表 |
+| DHT11 | 藍色溫濕度模組 | DATA→32，VCC→3.3V，GND→GND | |
+| HC-SR04 超音波 | 外接模組 | Trig→12、Echo→13，VCC→5V，GND→GND | Echo 建議經 1kΩ/2kΩ 分壓 |
+| RGB LED | 12 號區 JP17（B G R） | R→25、G→26、B→27 | 板子標 High Active，`RGB_COMMON_ANODE` = 0 |
+| 風扇／直流馬達 | 1 號區 H 橋 | IN1→23、IN2→22 | 馬達接 H 橋輸出端 |
+| 蜂鳴器 | 5 號區 | 訊號腳→15 | |
+| 紅外線接收器 | 9 號區 JP14（Pulse Output） | →21 | `HAS_IR` = 1，要裝 IRremote 程式庫 |
+| 光線（暫代） | 11 號區 VR，JP16（Analog Output） | →33 | 板上沒有光敏電阻，先用旋鈕代替；改用光敏電阻也接 33，並把 `LIGHT_FROM_KNOB` 改成 0 |
+| 按鍵 K1～K4 | Woody 板上四顆按鍵 | 34、35、36、39 | 內建，不用接線 |
+| SG90 伺服（選配） | 沒有用到 | 14 | 有接才把 `HAS_SERVO` 改成 1 |
 
-所有模組共地。GPIO 0、2 是開機腳，不要接。
+LCD1602 16 隻腳：
 
-選配沒打開時，韌體不會把那項功能告訴 Claude，AI 就不會去叫一個不存在的馬達；14、21 腳保持空著。
+| LCD 腳 | 接到 |
+|---|---|
+| VSS | GND |
+| VDD | 5V |
+| V0 | 可變電阻中間腳（調對比） |
+| RS | GPIO 4 |
+| RW | GND（不能空著：空著會切到讀取模式，畫面空白或亂碼，資料腳還可能送 5V 傷到 ESP32） |
+| E | GPIO 16 |
+| D0～D3 | 不接 |
+| D4 / D5 / D6 / D7 | GPIO 17 / 5 / 18 / 19 |
+| A（背光＋） | 5V（或經限流電阻） |
+| K（背光－） | GND |
+
+注意：
+
+- 所有模組的 GND 都要和 ESP32 共地，不然訊號會亂跳。
+- HC-SR04 和 LCD 接 5V，其他模組接 3.3V。
+- 光線一定要接 ADC1（32～39）：藍牙開著時 ADC2 不能用。
+- GPIO 0、2 是開機腳，不要接。
+- 遙控器按鍵沒反應時，按一下看手機或序列埠印出的 `IR 0x??`，把值填進 `config.h` 的 `IR_KEY_1`～`IR_KEY_0`。
+
+伺服沒打開時，韌體不會把那項功能告訴 Claude，AI 就不會去叫一個不存在的馬達；14 腳保持空著。
 
 ## 快速開始
 
 ### 1. 燒錄 ESP32
 
 1. Arduino IDE 安裝 ESP32 開發板（esp32 by Espressif），開發板選 **ESP32 Dev Module**。
-2. 程式庫管理員安裝：**LiquidCrystal**、**DHT sensor library**（Adafruit）、**ArduinoJson**（7.x）。有接紅外線才需要 **IRremote**（4.x）。
+2. 程式庫管理員安裝：**LiquidCrystal**、**DHT sensor library**（Adafruit）、**ArduinoJson**（7.x）、**IRremote**（4.x）。
 3. 打開 `firmware/DeskPal/DeskPal.ino` 上傳。
 4. 先不用 App 測試：手機藍牙和 `DeskPal` 配對，用 **Serial Bluetooth Terminal** 連線，輸入 `test`，燈、聲音、表情（有接的話還有伺服）會跑一輪。其他指令見 [docs/protocol.md](docs/protocol.md)。
 
@@ -127,7 +148,7 @@ AI 下的每個指令，ESP32 都會先檢查再執行：
 - 數值超出範圍就拒絕或夾住，並回報給 Claude
 - AI 開的風扇最多 10 分鐘自動停
 - 溫度超過門檻（預設 35°C），ESP32 自己開風扇、亮紅燈、發警報，**不需要手機或網路**；降溫前 AI 也關不掉
-- K4（有接紅外線的話還有遙控器 0）是實體停止鍵，不經過 AI
+- K4 和遙控器 0 是實體停止鍵，不經過 AI
 
 ## 分工
 

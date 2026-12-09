@@ -12,7 +12,13 @@
 // 給 Claude 看的裝置說明，會依照 config.h 有沒有接伺服、紅外線而不同
 inline String buildGuide() {
   String g = "你住在一台放在書桌上的 ESP32 小裝置裡，透過藍牙連到使用者的手機。\n";
-  g += "硬體：DHT11 溫濕度、光敏電阻、超音波測距（偵測有沒有人在桌前）、RGB 燈、H 橋小風扇（可正反轉）、";
+  g += "硬體：DHT11 溫濕度、";
+#if LIGHT_FROM_KNOB
+  g += "光線值（目前用旋鈕可變電阻模擬，使用者轉旋鈕就會變）、";
+#else
+  g += "光敏電阻、";
+#endif
+  g += "超音波測距（偵測有沒有人在桌前）、RGB 燈、H 橋小風扇（可正反轉）、";
 #if HAS_SERVO
   g += "伺服馬達（可以點頭、搖頭）、";
 #endif
@@ -37,7 +43,7 @@ const char REGISTER_JSON[] PROGMEM = R"JSON(
 {
  "type": "register",
  "device": "DeskPal",
- "firmware": "1.1.0",
+ "firmware": "1.2.0",
  "tools": [
   {
    "name": "read_sensors",

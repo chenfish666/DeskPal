@@ -12,8 +12,8 @@
 // 輸入 help / hello / status / test 測試。
 //
 // 需要的程式庫（Arduino IDE → 程式庫管理員）：
-//   LiquidCrystal、DHT sensor library (Adafruit)、ArduinoJson (v7)
-//   有接紅外線（config.h 的 HAS_IR = 1）才需要再裝 IRremote (v4)
+//   LiquidCrystal、DHT sensor library (Adafruit)、ArduinoJson (v7)、IRremote (v4)
+//   沒接紅外線（config.h 的 HAS_IR 改成 0）就不需要 IRremote
 // 開發板選 ESP32 Dev Module。
 // ==================================================
 #include <Arduino.h>
@@ -712,11 +712,11 @@ void updateIR() {
   uint16_t cmd = IrReceiver.decodedIRData.command;
   IrReceiver.resume();
   if (repeat) return;
-  switch (cmd) {                   // 常見 21 鍵小遙控器的按鍵碼
-    case 0x0C: pressKey(0); break; // 1
-    case 0x18: pressKey(1); break; // 2
-    case 0x5E: pressKey(2); break; // 3
-    case 0x16: localStop(); break; // 0
+  switch (cmd) {                   // 按鍵碼在 config.h 設定
+    case IR_KEY_1: pressKey(0); break;
+    case IR_KEY_2: pressKey(1); break;
+    case IR_KEY_3: pressKey(2); break;
+    case IR_KEY_0: localStop(); break;
     default: {
       char detail[24];
       snprintf(detail, sizeof detail, "IR 0x%02X", cmd);
