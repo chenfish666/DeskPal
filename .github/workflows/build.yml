@@ -1,4 +1,4 @@
-# 每次 push 都自動編譯：ESP32 韌體（2.x 與 3.x 核心各一次）＋ Android App。
+# 每次 push 都自動編譯：ESP32 韌體（2.x、3.x、4.x 核心各一次，另加一組選配開關）＋ Android App。
 # App 的 APK 會放在這次執行的 Artifacts，可以直接下載裝到手機。
 name: Build
 

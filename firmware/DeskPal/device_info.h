@@ -7,9 +7,9 @@
 // 送出前 sendRegister() 會：拿掉沒接的選配工具、補上 buildGuide() 產生的說明。
 // ==================================================
 #pragma once
-#include "config.h"
+// HAS_SERVO、HAS_IR、LIGHT_FROM_KNOB 在 DeskPal.ino 最上面設定，要先 #define 再 include 這個檔
 
-// 給 Claude 看的裝置說明，會依照 config.h 有沒有接伺服、紅外線而不同
+// 給 Claude 看的裝置說明，會依照有沒有接伺服、紅外線而不同
 inline String buildGuide() {
   String g = "你住在一台放在書桌上的 ESP32 小裝置裡，透過藍牙連到使用者的手機。\n";
   g += "硬體：DHT11 溫濕度、";

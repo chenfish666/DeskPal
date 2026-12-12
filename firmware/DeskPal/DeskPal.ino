@@ -1,28 +1,94 @@
 // ==================================================
-// DeskPal：會聊天、看得到環境、能動手的桌邊 AI 夥伴（ESP32 端）
+// DeskPal：桌邊 AI 夥伴（ESP32 韌體）
+// 板子：Woody ESP32 開發輔助板 1.1 + 盛群 ESK-300 實驗板
+// 開發板選 ESP32 Dev Module
+// ==================================================
 //
-// 手機 App 透過「傳統藍牙序列埠」(和 Serial Bluetooth Terminal 同一種) 連進來：
+// 手機 App 透過傳統藍牙序列埠（SPP，和 Serial Bluetooth Terminal 同一種）連進來：
 //   1. 手機送 {"type":"hello"}，ESP32 回 register（自我介紹 + 工具清單）
-//   2. Claude 想用工具時，手機送 {"type":"call","id":...,"tool":...,"input":{...}}
+//   2. Claude 要用工具時，手機送 {"type":"call","id":...,"tool":...,"input":{...}}
 //   3. ESP32 先檢查範圍、執行，再回 {"type":"result","id":...,"ok":true,"result":{...}}
 //   4. 按鍵、遙控器、過熱等事件，ESP32 主動送 {"type":"event",...}
-// 每則訊息一行 JSON，以 '\n' 結尾。協定說明見 docs/protocol.md。
+// 每則訊息一行 JSON，以 '\n' 結尾，協定見 docs/protocol.md。
+// 不用 App 時，可以在 Serial Bluetooth Terminal 或 USB 序列埠（115200）輸入 help / hello / status / test。
 //
-// 也可以不用 App，直接用 Serial Bluetooth Terminal 或 USB 序列埠監控視窗
-// 輸入 help / hello / status / test 測試。
-//
-// 需要的程式庫（Arduino IDE → 程式庫管理員）：
-//   LiquidCrystal、DHT sensor library (Adafruit)、ArduinoJson (v7)、IRremote (v4)
-//   沒接紅外線（config.h 的 HAS_IR 改成 0）就不需要 IRremote
-// 開發板選 ESP32 Dev Module。
-// ==================================================
+// 需要的程式庫：LiquidCrystal、DHT sensor library (Adafruit)、ArduinoJson (v7)、IRremote (v4)
+// HAS_IR 設成 0 時不需要 IRremote
+
 #include <Arduino.h>
 #include <BluetoothSerial.h>
 #include <LiquidCrystal.h>
 #include <DHT.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
-#include "config.h"
+
+// ---- 腳位宣告 ----
+// 所有模組都要和 ESP32 共地；HC-SR04、LCD 接 5V，其他模組接 3.3V
+#define BT_NAME   "DeskPal" // 藍牙名稱（手機配對時看到的名字）
+
+// LCD1602（4-bit）：VSS→GND、VDD→5V、V0→可變電阻中間腳、RW→GND（一定要接地）
+//                   D0~D3 不接、A（背光+）→5V、K（背光-）→GND
+#define LCD_RS    4
+#define LCD_E     16
+#define LCD_D4    17
+#define LCD_D5    5
+#define LCD_D6    18
+#define LCD_D7    19
+
+#define DHT_DATA  32        // DHT11 溫濕度（藍色模組，VCC 接 3.3V）
+#define Trig      12        // HC-SR04 Trig
+#define Echo      13        // HC-SR04 Echo（模組是 5V，建議經 1kΩ/2kΩ 分壓再進 ESP32）
+#define Light     33        // 光線（要用 ADC1：藍牙開著時 ADC2 不能用）
+#define LED_R     25        // RGB LED（ESK-300 12 號區 JP17）
+#define LED_G     26
+#define LED_B     27
+#define IN1       23        // 馬達控制信號輸入端（ESK-300 1 號區 H 橋）
+#define IN2       22        // 馬達控制信號輸入端
+#define Buzzer    15        // 蜂鳴器（ESK-300 5 號區）
+#define IR_Data   21        // 紅外線接收（ESK-300 9 號區 JP14 Pulse Output）
+#define SG90      14        // 伺服馬達（選配，沒接時空著）
+#define KEY1      34        // Woody 板上內建按鍵，按下 = 0
+#define KEY2      35        // GPIO34~39 只能輸入、沒有內建上拉（板子已有上拉電阻）
+#define KEY3      36
+#define KEY4      39
+
+// ---- 硬體選項 ----
+#define LIGHT_FROM_KNOB   1       // 1 = 用 11 號區 VR 的 JP16 代替光敏電阻；接真的光敏電阻改成 0（也是接 33）
+#define LIGHT_INVERT      0       // 光敏電阻越亮讀值越小就設 1
+#define RGB_COMMON_ANODE  0       // 板子標 High Active（給 HIGH 才亮）= 0；Low Active（共陽極）= 1
+#ifndef HAS_SERVO
+#define HAS_SERVO         0       // 有接 SG90 才改成 1，沒接的功能不會告訴 AI
+#endif
+#ifndef HAS_IR
+#define HAS_IR            1       // 沒接紅外線接收器改成 0
+#endif
+
+// 遙控器按鍵碼（NEC 格式的 command），這是常見 21 鍵小遙控器的值
+// 按鍵沒反應時，看手機或序列埠印出的 "IR 0x??"，把值填到這裡
+#define IR_KEY_1          0x0C    // 同 K1
+#define IR_KEY_2          0x18    // 同 K2
+#define IR_KEY_3          0x5E    // 同 K3
+#define IR_KEY_0          0x16    // 同 K4：本地停止
+
+// ---- 安全規則 ----
+#define OVERHEAT_DEFAULT  35.0    // 預設過熱門檻（°C），AI 可在 28~45 之間調整
+#define OVERHEAT_MIN      28.0
+#define OVERHEAT_MAX      45.0
+#define OVERHEAT_HYST     2.0     // 降到門檻 - 2°C 才解除，避免一直開開關關
+#define FAN_MAX_SECONDS   600     // AI 開風扇最多 10 分鐘就自動關
+#define FAN_DEFAULT_SEC   180
+#define SERVO_MIN_ANGLE   10      // 伺服角度限制，不轉到極限以保護齒輪
+#define SERVO_MAX_ANGLE   170
+
+// ---- 時間設定（毫秒）----
+#define DHT_PERIOD_MS     2000    // DHT11 最快約 1 秒讀一次
+#define DIST_PERIOD_MS    500
+#define TELEMETRY_MS      3000    // 多久回報一次感測值給手機
+#define LCD_MSG_DEFAULT_S 15      // AI 寫到 LCD 的訊息預設顯示幾秒
+#define APPROACH_CM       50      // 有人靠近的距離（cm）
+#define APPROACH_COOLDOWN 60000   // 靠近事件最少間隔 60 秒，避免一直呼叫 AI
+#define WATCH_MIN_MS      15000   // 同一個監看最少隔 15 秒才再通知 AI
+
 #if HAS_IR
 #define DECODE_NEC                // 只解 NEC 格式（一般小遙控器），程式比較小
 #include <IRremote.hpp>
@@ -34,13 +100,13 @@
 #error "藍牙沒有開啟：開發板請選 ESP32 Dev Module"
 #endif
 
-// ---------------- 物件 ----------------
+// ---- 物件 ----
 BluetoothSerial SerialBT;
-LiquidCrystal lcd(PIN_LCD_RS, PIN_LCD_E, PIN_LCD_D4, PIN_LCD_D5, PIN_LCD_D6, PIN_LCD_D7);
-DHT dht(PIN_DHT, DHT11);
+LiquidCrystal lcd(LCD_RS, LCD_E, LCD_D4, LCD_D5, LCD_D6, LCD_D7);
+DHT dht(DHT_DATA, DHT11);
 Preferences prefs;
 
-// ---------------- 感測值 ----------------
+// ---- 感測值 ----
 float tempC = NAN, humidity = NAN;
 int lightPct = 0;
 int distanceCm = -1;
@@ -48,18 +114,19 @@ float overheatThreshold = OVERHEAT_DEFAULT;
 bool overheat = false;
 bool alarmMuted = false;
 
-// ---------------- 風扇 ----------------
+// ---- 風扇 ----
 int fanMode = 0;                  // 0 停、1 正轉、-1 反轉
 unsigned long fanUntil = 0;       // 0 = 不會自動停
 bool fanByAuto = false;           // 是不是過熱保護開的
 
-// ---------------- 溫控風扇（set_auto_fan）----------------
+// ---- 溫控風扇（set_auto_fan）----
 bool autoFan = false;             // 有沒有開溫控
 float autoOnC = 0, autoOffC = 0;  // 溫度到 autoOnC 以上開風扇，低於 autoOffC 關
 bool fanByThermo = false;         // 現在轉的風扇是不是溫控開的
 bool autoAlarm = false;           // 溫控開風扇的期間要不要同時閃紅燈、叫
 
-// ---------------- 監看（set_watch）：數值跨過門檻時通知 AI，要做什麼由 AI 照使用者的規則決定 ----------------
+// ---- 監看（set_watch）----
+// 數值跨過門檻時通知 AI，要做什麼由 AI 照使用者的規則決定
 enum { W_TEMP, W_HUM, W_LIGHT, W_DIST, W_COUNT };
 const char* const W_NAMES[W_COUNT] = { "temp_c", "humidity", "light_pct", "distance_cm" };
 const char* const W_LABEL[W_COUNT] = { "溫度", "濕度", "亮度", "距離" };
@@ -75,12 +142,12 @@ bool aiBusy = false;              // AI 正在聽或正在回答，這時送事�
 unsigned long aiBusySince = 0;
 bool buzzLoop = false;            // play_sound loop：持續每秒叫一聲
 
-// ---------------- RGB ----------------
+// ---- RGB ----
 enum LightEffect { FX_SOLID, FX_BREATHE, FX_BLINK, FX_RAINBOW };
 uint8_t lightR = 0, lightG = 0, lightB = 0;
 LightEffect lightFx = FX_SOLID;
 
-// ---------------- LCD ----------------
+// ---- LCD ----
 int curFace = -1;
 bool lcdMessage = false;          // true = 正在顯示 AI 的訊息，false = 待機畫面
 bool thinkingShown = false;
@@ -88,7 +155,7 @@ unsigned long msgUntil = 0;
 String msgLine1, msgLine2;
 int scrollPos = 0;
 
-// ---------------- 連線與事件 ----------------
+// ---- 連線與事件 ----
 bool btConnected = false;
 bool personNear = false;
 int nearCount = 0, farCount = 0;
@@ -97,9 +164,7 @@ unsigned long lastApproachEvent = 0;
 // LEDC 通道：2.x 版核心要自己指定，3.x 版會自動分配（通道 0 留給 tone()）
 enum { CH_RED = 2, CH_GREEN = 3, CH_BLUE = 4, CH_SERVO = 6 };
 
-// =====================================================================
-// PWM 小工具：同時支援 Arduino-ESP32 2.x 和 3.x
-// =====================================================================
+// ---- PWM：同時支援 Arduino-ESP32 2.x 和 3.x ----
 void pwmAttach(uint8_t pin, uint8_t ch, uint32_t freq, uint8_t bits) {
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
   ledcAttach(pin, freq, bits);
@@ -117,49 +182,49 @@ void pwmWrite(uint8_t pin, uint8_t ch, uint32_t duty) {
 #endif
 }
 
-// =====================================================================
-// 輸出裝置
-// =====================================================================
+// ---- 輸出裝置 ----
 void writeRGB(uint8_t r, uint8_t g, uint8_t b) {
 #if RGB_COMMON_ANODE
   r = 255 - r; g = 255 - g; b = 255 - b;   // 共陽極：數值越小越亮
 #endif
-  pwmWrite(PIN_RED, CH_RED, r);
-  pwmWrite(PIN_GREEN, CH_GREEN, g);
-  pwmWrite(PIN_BLUE, CH_BLUE, b);
+  pwmWrite(LED_R, CH_RED, r);
+  pwmWrite(LED_G, CH_GREEN, g);
+  pwmWrite(LED_B, CH_BLUE, b);
 }
 
 void applyFan(int mode) {
   fanMode = mode;
-  digitalWrite(PIN_FAN_IN1, mode == 1 ? HIGH : LOW);
-  digitalWrite(PIN_FAN_IN2, mode == -1 ? HIGH : LOW);
+  digitalWrite(IN1, mode == 1 ? HIGH : LOW);
+  digitalWrite(IN2, mode == -1 ? HIGH : LOW);
 }
 
 #if HAS_SERVO
 void servoAngle(int angle) {
   angle = constrain(angle, SERVO_MIN_ANGLE, SERVO_MAX_ANGLE);
   uint32_t us = 500 + (uint32_t)angle * 2000 / 180;   // 0.5ms~2.5ms
-  pwmWrite(PIN_SERVO, CH_SERVO, us * 65535UL / 20000UL);
+  pwmWrite(SG90, CH_SERVO, us * 65535UL / 20000UL);
 }
 #endif
 
 void note(unsigned int freq, unsigned long ms) {
-  tone(PIN_BUZZER, freq);
+  tone(Buzzer, freq);
   delay(ms);
-  noTone(PIN_BUZZER);
+  noTone(Buzzer);
 }
 
-// =====================================================================
-// LCD
-// =====================================================================
+// ---- LCD ----
 void drawFace(int face) {
   if (face < 0 || face >= FACE_COUNT) face = FACE_NEUTRAL;
   if (face != curFace) {
     for (int i = 0; i < 4; i++) lcd.createChar(i, (uint8_t*)FACE_GLYPHS[face][i]);
     curFace = face;
   }
-  lcd.setCursor(0, 0); lcd.write(byte(0)); lcd.write(byte(1));
-  lcd.setCursor(0, 1); lcd.write(byte(2)); lcd.write(byte(3));
+  lcd.setCursor(0, 0);              // 上半張臉
+  lcd.write(byte(0));
+  lcd.write(byte(1));
+  lcd.setCursor(0, 1);              // 下半張臉
+  lcd.write(byte(2));
+  lcd.write(byte(3));
 }
 
 // 文字區在第 3~15 欄，共 13 格
@@ -227,9 +292,8 @@ void updateLcd() {
   }
 }
 
-// =====================================================================
-// 送訊息給手機（同時印到 USB 序列埠方便除錯）
-// =====================================================================
+// ---- 送訊息給手機 ----
+// 同時印到 USB 序列埠方便除錯
 void sendJson(JsonDocument& doc) {
   if (btConnected) {
     serializeJson(doc, SerialBT);
@@ -299,9 +363,7 @@ void sendTelemetry() {
   sendJson(doc);
 }
 
-// =====================================================================
-// 記憶（存在 Flash，斷電不會不見）
-// =====================================================================
+// ---- 記憶：存在 Flash，斷電不會不見 ----
 void loadMemory(JsonDocument& mem) {
   String s = prefs.getString("mem", "{}");
   if (deserializeJson(mem, s) || !mem.is<JsonObject>()) mem.to<JsonObject>();
@@ -315,9 +377,8 @@ bool saveMemory(JsonDocument& mem) {
   return true;
 }
 
-// =====================================================================
-// 工具：Claude 透過手機呼叫的功能。回傳 "" 代表成功，否則是錯誤訊息
-// =====================================================================
+// ---- 工具：Claude 透過手機呼叫的功能 ----
+// 回傳 "" 代表成功，否則是錯誤訊息
 String runTool(const String& tool, JsonObject in, JsonObject out) {
   if (tool == "read_sensors") {
     fillSensors(out);
@@ -472,7 +533,7 @@ String runTool(const String& tool, JsonObject in, JsonObject out) {
       const int mel[] = { 523, 587, 659, 523, 659, 784 };
       for (int f : mel) { note(f, 140); delay(30); }
     } else if (p == "loop") buzzLoop = true;
-    else if (p == "stop") { buzzLoop = false; noTone(PIN_BUZZER); }
+    else if (p == "stop") { buzzLoop = false; noTone(Buzzer); }
     else return "pattern 只能是 beep/double/success/error/alert/melody/loop/stop";
     out["pattern"] = p;
     return "";
@@ -542,9 +603,7 @@ String runTool(const String& tool, JsonObject in, JsonObject out) {
   return "沒有這個工具：" + tool;
 }
 
-// =====================================================================
-// 收到一行指令
-// =====================================================================
+// ---- 收到一行指令 ----
 void printHelp() {
   const char* msg =
     "DeskPal 指令：\n"
@@ -559,13 +618,20 @@ void printHelp() {
 
 void selfTest() {
   showMessage(FACE_HAPPY, "Self test", "RGB/buzzer/LCD", 10);
-  writeRGB(255, 0, 0); delay(300);
-  writeRGB(0, 255, 0); delay(300);
-  writeRGB(0, 0, 255); delay(300);
+  writeRGB(255, 0, 0);              // 紅
+  delay(300);
+  writeRGB(0, 255, 0);              // 綠
+  delay(300);
+  writeRGB(0, 0, 255);              // 藍
+  delay(300);
   writeRGB(0, 0, 0);
   note(1000, 100);
 #if HAS_SERVO
-  servoAngle(60); delay(300); servoAngle(120); delay(300); servoAngle(90);
+  servoAngle(60);
+  delay(300);
+  servoAngle(120);
+  delay(300);
+  servoAngle(90);
 #endif
   for (int f = 0; f < FACE_COUNT; f++) {
     showMessage(f, FACE_NAMES[f], "", 3);
@@ -639,14 +705,14 @@ void readLines(Stream& s, String& buf) {
   }
 }
 
-// =====================================================================
-// 感測與本地規則
-// =====================================================================
+// ---- 感測與本地規則 ----
 int readDistance() {
-  digitalWrite(PIN_TRIG, LOW);  delayMicroseconds(2);
-  digitalWrite(PIN_TRIG, HIGH); delayMicroseconds(10);
-  digitalWrite(PIN_TRIG, LOW);
-  unsigned long us = pulseIn(PIN_ECHO, HIGH, 25000);   // 超過約 4 公尺就放棄
+  digitalWrite(Trig, LOW);
+  delayMicroseconds(2);
+  digitalWrite(Trig, HIGH);         // 送 10 微秒的觸發脈衝
+  delayMicroseconds(10);
+  digitalWrite(Trig, LOW);
+  unsigned long us = pulseIn(Echo, HIGH, 25000);  // 超過約 4 公尺就放棄
   return us == 0 ? -1 : (int)(us / 58);
 }
 
@@ -666,7 +732,7 @@ void checkOverheat() {
     sendEvent("overheat", text);
   } else if (overheat && tempC <= overheatThreshold - OVERHEAT_HYST) {
     overheat = false;
-    noTone(PIN_BUZZER);
+    noTone(Buzzer);
     if (fanByAuto) { applyFan(0); fanByAuto = false; }
     sendEvent("overheat_clear", nullptr, "溫度恢復正常，自動關閉風扇");
   }
@@ -738,7 +804,7 @@ void updateSensors() {
       if (h >= 1 && h <= 100) { tempC = t; humidity = h; }
       else Serial.printf("DHT bad frame t=%.1f h=%.1f\n", t, h);
     }
-    int raw = analogRead(PIN_CDS);
+    int raw = analogRead(Light);
     lightPct = map(raw, 0, 4095, 0, 100);
 #if LIGHT_INVERT
     lightPct = 100 - lightPct;
@@ -780,7 +846,7 @@ void updateAlarm() {
   if (!on) return;
   if (millis() - last >= 1000) {
     last = millis();
-    tone(PIN_BUZZER, 2000, 200);     // 每秒叫一聲，不會卡住主迴圈
+    tone(Buzzer, 2000, 200);        // 每秒叫一聲，不會卡住主迴圈
   }
 }
 
@@ -826,9 +892,7 @@ void updateLight() {
   }
 }
 
-// =====================================================================
-// 按鍵與遙控器
-// =====================================================================
+// ---- 按鍵與遙控器 ----
 const char* const KEY_TEXT[3] = {
   "使用者按了 K1：想知道現在環境狀況",
   "使用者按了 K2：覺得熱",
@@ -839,7 +903,7 @@ void localStop() {                 // K4 / 遙控器 0：本地停止，不經�
   buzzLoop = false;
   if (overheat) {
     alarmMuted = true;
-    noTone(PIN_BUZZER);
+    noTone(Buzzer);
     sendEvent("button", nullptr, "K4：警報靜音（過熱中風扇繼續轉）");
   } else {
     applyFan(0);
@@ -863,13 +927,13 @@ void pressKey(int k) {             // k = 0~2 對應 K1~K3
 }
 
 void updateButtons() {
-  static const uint8_t pins[4] = { PIN_K1, PIN_K2, PIN_K3, PIN_K4 };
-  static bool down[4] = { false, false, false, false };
+  static const uint8_t KEY[4] = { KEY1, KEY2, KEY3, KEY4 };
+  static bool flag[4] = { false, false, false, false };          // 記住按鍵是不是已經按著
   static unsigned long lastChange[4] = { 0, 0, 0, 0 };
   for (int i = 0; i < 4; i++) {
-    bool pressed = digitalRead(pins[i]) == LOW;
-    if (pressed != down[i] && millis() - lastChange[i] > 30) {   // 30ms 去彈跳
-      down[i] = pressed;
+    bool pressed = digitalRead(KEY[i])==0;                       // 按下 = 0
+    if (pressed != flag[i] && millis() - lastChange[i] > 30) {   // 30ms 去彈跳
+      flag[i] = pressed;
       lastChange[i] = millis();
       if (pressed) {
         if (i == 3) localStop();
@@ -890,7 +954,7 @@ void updateIR() {
   uint16_t cmd = IrReceiver.decodedIRData.command;
   IrReceiver.resume();
   if (repeat) return;
-  switch (cmd) {                   // 按鍵碼在 config.h 設定
+  switch (cmd) {                   // 按鍵碼在程式最上面的 IR_KEY_* 設定
     case IR_KEY_1: pressKey(0); break;
     case IR_KEY_2: pressKey(1); break;
     case IR_KEY_3: pressKey(2); break;
@@ -904,27 +968,27 @@ void updateIR() {
 }
 #endif
 
-// =====================================================================
+// ---- 初始化 ----
 void setup() {
   Serial.begin(115200);
 
-  pinMode(PIN_FAN_IN1, OUTPUT);
-  pinMode(PIN_FAN_IN2, OUTPUT);
-  applyFan(0);
-  pinMode(PIN_TRIG, OUTPUT);
-  pinMode(PIN_ECHO, INPUT);
-  pinMode(PIN_K1, INPUT);
-  pinMode(PIN_K2, INPUT);
-  pinMode(PIN_K3, INPUT);
-  pinMode(PIN_K4, INPUT);
+  pinMode(IN1, OUTPUT);
+  pinMode(IN2, OUTPUT);
+  applyFan(0);                      // 風扇先停
+  pinMode(Trig, OUTPUT);
+  pinMode(Echo, INPUT);
+  pinMode(KEY1, INPUT);             // 板子已有上拉電阻，沒按 = 1，按下 = 0
+  pinMode(KEY2, INPUT);
+  pinMode(KEY3, INPUT);
+  pinMode(KEY4, INPUT);
   analogReadResolution(12);
 
-  pwmAttach(PIN_RED, CH_RED, 5000, 8);
-  pwmAttach(PIN_GREEN, CH_GREEN, 5000, 8);
-  pwmAttach(PIN_BLUE, CH_BLUE, 5000, 8);
-  writeRGB(0, 0, 0);
+  pwmAttach(LED_R, CH_RED, 5000, 8);
+  pwmAttach(LED_G, CH_GREEN, 5000, 8);
+  pwmAttach(LED_B, CH_BLUE, 5000, 8);
+  writeRGB(0, 0, 0);                // RGB 先關
 #if HAS_SERVO
-  pwmAttach(PIN_SERVO, CH_SERVO, 50, 16);
+  pwmAttach(SG90, CH_SERVO, 50, 16);
   servoAngle(90);
 #endif
 
@@ -934,7 +998,7 @@ void setup() {
 
   dht.begin();
 #if HAS_IR
-  IrReceiver.begin(PIN_IR, DISABLE_LED_FEEDBACK);
+  IrReceiver.begin(IR_Data, DISABLE_LED_FEEDBACK);
 #endif
 
   prefs.begin("deskpal", false);
@@ -945,7 +1009,8 @@ void setup() {
   autoAlarm = prefs.getBool("afAl", false);
 
   SerialBT.begin(BT_NAME);
-  note(988, 80); note(1319, 120);
+  note(988, 80);                    // 開機提示音
+  note(1319, 120);
   Serial.println("DeskPal ready. 輸入 help 看指令");
 }
 
