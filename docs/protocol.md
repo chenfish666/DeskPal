@@ -1,9 +1,7 @@
 # DeskPal 藍牙協定
 
 手機和 ESP32 之間用**傳統藍牙序列埠（SPP）**，跟 Serial Bluetooth Terminal 一樣。
-每則訊息是**一行 JSON**，用換行字元 `\n` 結尾。
-
-兩人分工時，以這份文件為準：韌體照這裡回應，App 照這裡解析。
+每則訊息是**一行 JSON**，用換行字元 `\n` 結尾。韌體依這份文件回應，App 依這份文件解析。
 
 ## 連線流程
 
@@ -38,7 +36,7 @@ sequenceDiagram
 |---|---|---|
 | `register` | `device`、`firmware`、`guide`、`tools` | 自我介紹。`tools` 是 Claude 工具格式（`name`、`description`、`input_schema`），App 直接交給 Claude |
 | `result` | `id`、`ok`、`result`、`error` | 工具結果。`ok` 為 `false` 時看 `error` |
-| `telemetry` | `temp_c`、`humidity`、`light_pct`、`distance_cm`、`fan`、`overheat`、`threshold_c` | 每 3 秒一次，App 上方狀態列用 |
+| `telemetry` | 同 `read_sensors` 的結果：`temp_c`、`humidity`、`light_pct`、`distance_cm`、`fan`、`overheat`、`threshold_c`；視狀態另有 `fan_seconds_left`、`auto_fan_on_c`／`auto_fan_off_c`／`auto_fan_alarm`、`watches` | 連線時每 3 秒一次，App 上方狀態列用 |
 | `event` | `event`、`text`、`detail` | 裝置主動通知。**有 `text` 的事件 App 會轉給 Claude**；只有 `detail` 的只顯示在畫面上 |
 | `error` | `error` | 收到的不是合法 JSON |
 
@@ -54,7 +52,7 @@ sequenceDiagram
 | `fan_auto_off` | AI 開的風扇時間到 | 不會 |
 | `auto_fan` | 溫控風扇自己開或關了風扇 | 不會 |
 | `watch` | `set_watch` 監看的數值跨過門檻（同一個監看最少間隔 15 秒；AI 忙的時候先等著） | 會 |
-| `ir` | 遙控器的其他按鍵，`detail` 是按鍵碼（例如 `IR 0x45`），可用來設定 `config.h` 的 `IR_KEY_*` | 不會 |
+| `ir` | 遙控器的其他按鍵，`detail` 是按鍵碼（例如 `IR 0x45`），可用來設定 `DeskPal.ino` 最上方的 `IR_KEY_*` | 不會 |
 
 ## 工具
 
@@ -64,10 +62,10 @@ sequenceDiagram
 |---|---|---|
 | `read_sensors` | 無 | |
 | `set_light` | `r` `g` `b`（0～255）、`effect` | 數值夾在 0～255；過熱時先閃紅燈 |
-| `set_fan` | `mode`、`seconds` | 秒數 1～600，時間到自動停；過熱時不能關 |
+| `set_fan` | `mode`、`seconds` | 秒數 1～600，時間到自動停；過熱時不能關或反轉 |
 | `set_watch` | `sensor`、`enabled`、`threshold` | 每種感測值一個門檻；只存在記憶體，重開機就清掉 |
 | `set_auto_fan` | `enabled`、`on_c`、`off_c`、`alarm`（開風扇時同時閃紅燈、叫） | `on_c` 15～45°C；`off_c` 不能比 `on_c` 高、最多低 10 度；設定存在 Flash；K4 會取消 |
-| `move_servo`（選配，`HAS_SERVO = 1` 才有） | `gesture` 或 `angle` | 角度 10～170 |
+| `move_servo`（選配，`HAS_SERVO` = 1 才有） | `gesture` 或 `angle` | 角度 10～170 |
 | `play_sound` | `pattern` | 只接受固定的幾種音效；`loop` 持續叫到 `stop` 或 K4 |
 | `show_on_lcd` | `face`、`line1`、`line2`、`seconds` | 拿掉中文等 LCD 顯示不了的字；長度截斷 |
 | `remember` / `forget` / `recall` | `key`、`value` | 最多 20 筆、1.5 KB，存在 Flash |
