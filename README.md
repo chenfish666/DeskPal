@@ -167,7 +167,7 @@ LCD1602 接腳：
 ### 3. 設定並連線
 
 1. 在 [Claude Console](https://console.anthropic.com/) 建立 API key，App 第一次開啟時貼上。不要把 key 寫進程式碼或 commit。
-2. 手機藍牙先與 `DeskPal` 配對，App 按「連線」選擇 DeskPal，出現「已連上 DeskPal（韌體 1.4.0，11 個工具）」即完成（有接伺服時為 12 個）。
+2. 手機藍牙先與 `DeskPal` 配對，App 按「連線」選擇 DeskPal，出現「已連上 DeskPal（韌體 1.4.1，11 個工具）」即完成（有接伺服時為 12 個）。
 3. 按 🎤 說話或直接輸入文字。
 
 ## 參考資料

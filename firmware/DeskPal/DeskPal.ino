@@ -294,13 +294,17 @@ void updateLcd() {
 
 // ---- 送訊息給手機 ----
 // 同時印到 USB 序列埠方便除錯
+// 先組成一整個字串再一次寫出去：直接 serializeJson 到 SerialBT 會一個字元送一個封包，
+// 幾 KB 的自我介紹要來回幾千次，手機要等很久才連上
 void sendJson(JsonDocument& doc) {
+  String out;                                    // 整包 JSON
+  out.reserve(measureJson(doc) + 1);             // 一次配好記憶體
+  serializeJson(doc, out);
+  out += '\n';                                   // 一行一則訊息
   if (btConnected) {
-    serializeJson(doc, SerialBT);
-    SerialBT.print('\n');
+    SerialBT.write((const uint8_t*)out.c_str(), out.length());  // 程式庫自己切塊送
   }
-  serializeJson(doc, Serial);
-  Serial.print('\n');
+  Serial.print(out);
 }
 
 void sendRegister() {
