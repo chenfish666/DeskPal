@@ -62,12 +62,14 @@ sequenceDiagram
 |---|---|---|
 | `read_sensors` | 無 | |
 | `set_light` | `r` `g` `b`（0～255）、`effect` | 數值夾在 0～255；過熱時先閃紅燈 |
-| `set_fan` | `mode`、`seconds` | 秒數 1～600，時間到自動停；過熱時不能關或反轉 |
+| `set_fan` | `mode`、`speed`（1～100%，PWM）、`seconds` | 秒數 1～600，時間到自動停；過熱時不能關或反轉 |
 | `set_watch` | `sensor`、`enabled`、`threshold` | 每種感測值一個門檻；只存在記憶體，重開機就清掉 |
 | `set_auto_fan` | `enabled`、`on_c`、`off_c`、`alarm`（開風扇時同時閃紅燈、叫） | `on_c` 15～45°C；`off_c` 不能比 `on_c` 高、最多低 10 度；設定存在 Flash；K4 會取消 |
 | `move_servo`（選配，`HAS_SERVO` = 1 才有） | `gesture` 或 `angle` | 角度 10～170 |
-| `play_sound` | `pattern` | 只接受固定的幾種音效；`loop` 持續叫到 `stop` 或 K4 |
+| `play_sound` | `pattern` | 內建音效；`loop` 持續叫到 `stop` 或 K4 |
 | `show_on_lcd` | `face`、`line1`、`line2`、`seconds` | 拿掉中文等 LCD 顯示不了的字；長度截斷 |
+| `draw_lcd` | `glyphs`、`line1`、`line2`、`seconds` | 自訂字元最多 8 個（slot 0~7，每列 0~31）；每行最多 16 格，`{0}`~`{7}` 放自訂字元、`{xHH}` 放字元 ROM 碼 |
+| `play_tones` | `notes` | 每個音 `[Hz, ms]`，0 或 20~10000 Hz、10~2000 ms；最多 64 個音、總長 8 秒 |
 | `remember` / `forget` / `recall` | `key`、`value` | 最多 20 筆、1.5 KB，存在 Flash |
 | `set_alarm_threshold` | `temp_c` | 只能 28～45°C |
 

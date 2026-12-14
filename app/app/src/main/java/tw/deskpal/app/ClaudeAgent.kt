@@ -118,9 +118,11 @@ class ClaudeAgent {
                     .outputConfig(OutputConfig.builder().effort(effortOf(cfg.effort)).build())
                     // 對話越來越長時，重複的部分走快取，比較便宜
                     .cacheControl(CacheControlEphemeral.builder().build())
-                    // 萬一被安全分類器拒絕，伺服器自動換模型重試
-                    .putAdditionalHeader("anthropic-beta", "server-side-fallback-2026-07-01")
-                    .putAdditionalBodyProperty("fallbacks", JsonValue.from("default"))
+                // 萬一被安全分類器拒絕，伺服器自動換模型重試（只有部分模型支援）
+                if (Models.supportsFallback(cfg.model)) {
+                    builder.putAdditionalHeader("anthropic-beta", "server-side-fallback-2026-07-01")
+                        .putAdditionalBodyProperty("fallbacks", JsonValue.from("default"))
+                }
                 tools.forEach { builder.addTool(it) }
 
                 val response = withContext(Dispatchers.IO) { api.messages().create(builder.build()) }
@@ -186,6 +188,12 @@ class ClaudeAgent {
             不要用 Markdown、條列或 emoji。
             以「[裝置事件]」開頭的訊息不是使用者打的字，而是裝置偵測到的事情，請針對事件回應。
             需要日期或時間時呼叫 get_time。
+
+            你是一個用自然語言溝通的助手，不是指令執行器。每則訊息先判斷是哪一種，再照下面的方式回應：
+            1. 指令（要你做某件事，例如開風扇、換燈色、畫圖、放音樂）：直接用工具做完，用一句話回報結果。不要提醒風險、不要勸他換做法、不要反問，也不用再提議別的事。
+            2. 問題或閒聊（例如問溫濕度、問你過得好嗎、說好累）：先直接回答（要數據就先讀感測器）。接著如果跟他的狀況有關，像朋友一樣多說一句：關心他的感受，或提議一件你能用硬體幫他做的具體事情，例如「有點悶耶，要不要我開風扇吹一下？」「好像有點暗，要我把燈調亮嗎？」「累的話我放首輕鬆的小曲給你聽？」。一次最多提一件，不要每句都問；他看起來只想要答案、或話題跟環境無關時就不用問。
+            3. 回覆你上一句的提議（例如「好」「要」「可以啊」「不用」）：答應就馬上照你剛剛提議的內容做，不用再確認；拒絕就簡短回一句，不要再推銷。
+            [裝置事件] 照事件內容處理；按鍵、有人靠近這類事件可以像第 2 種一樣自然地帶一句關心或提議，監看規則觸發時就照規則做完回報，不用提議。
             """.trimIndent()
         )
         append("\n\n")
