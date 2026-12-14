@@ -156,7 +156,7 @@ LCD1602 接腳：
 ### 1. 燒錄 ESP32
 
 1. Arduino IDE 安裝 ESP32 開發板（esp32 by Espressif），開發板選 **ESP32 Dev Module**。
-2. 從程式庫管理員安裝 **LiquidCrystal**、**DHT sensor library**（Adafruit，連同 Adafruit Unified Sensor）、**ArduinoJson**（7.x）、**IRremote**（4.x）。
+2. 從程式庫管理員安裝 **LiquidCrystal**、**ArduinoJson**（7.x）、**IRremote**（4.x）。
 3. 依實際接線調整 `firmware/DeskPal/DeskPal.ino` 最上方的 `#define`，然後上傳。若出現 `Sketch too big`，在「工具 → Partition Scheme」選 **Huge APP**。
 4. 不用 App 也能先測試：手機與 `DeskPal` 藍牙配對，用 Serial Bluetooth Terminal 連線後輸入 `test`，RGB、蜂鳴器與所有表情會輪流跑一次。其他指令見 [docs/protocol.md](docs/protocol.md)。
 
@@ -176,4 +176,4 @@ LCD1602 接腳：
 - Anthropic [Tool use 文件](https://docs.claude.com/en/docs/agents-and-tools/tool-use/overview)、[anthropic-java SDK](https://github.com/anthropics/anthropic-sdk-java)
 - Espressif [Arduino-ESP32](https://github.com/espressif/arduino-esp32)：BluetoothSerial、LEDC、Preferences
 - Kai Morich，[Serial Bluetooth Terminal](https://play.google.com/store/apps/details?id=de.kai_morich.serial_bluetooth_terminal)：藍牙序列埠測試工具
-- 程式庫：[ArduinoJson](https://arduinojson.org/)、[IRremote](https://github.com/Arduino-IRremote/Arduino-IRremote)、[DHT sensor library](https://github.com/adafruit/DHT-sensor-library)、LiquidCrystal
+- 程式庫：[ArduinoJson](https://arduinojson.org/)、[IRremote](https://github.com/Arduino-IRremote/Arduino-IRremote)、LiquidCrystal

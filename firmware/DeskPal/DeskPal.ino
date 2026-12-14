@@ -12,13 +12,12 @@
 // 每則訊息一行 JSON，以 '\n' 結尾，協定見 docs/protocol.md。
 // 不用 App 時，可以在 Serial Bluetooth Terminal 或 USB 序列埠（115200）輸入 help / hello / status / test。
 //
-// 需要的程式庫：LiquidCrystal、DHT sensor library (Adafruit)、ArduinoJson (v7)、IRremote (v4)
+// 需要的程式庫：LiquidCrystal、ArduinoJson (v7)、IRremote (v4)（DHT11 自己讀，不用 DHT 程式庫）
 // HAS_IR 設成 0 時不需要 IRremote
 
 #include <Arduino.h>
 #include <BluetoothSerial.h>
 #include <LiquidCrystal.h>
-#include <DHT.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
 
@@ -107,7 +106,6 @@
 // ---- 物件 ----
 BluetoothSerial SerialBT;
 LiquidCrystal lcd(LCD_RS, LCD_E, LCD_D4, LCD_D5, LCD_D6, LCD_D7);
-DHT dht(DHT_DATA, DHT11);
 Preferences prefs;
 
 // ---- 感測值 ----
@@ -934,14 +932,52 @@ void checkAutoFan() {
   }
 }
 
+// ---- DHT11：自己讀，每一段都用 micros() 限時 ----
+// 程式庫用「迴圈次數」當逾時，線路卡住或 CPU 被藍牙寫 Flash 卡住時，
+// 關中斷的時間會拉長到觸發 Interrupt WDT 而重開機；這裡整次最多約 8 毫秒
+static portMUX_TYPE dhtMux = portMUX_INITIALIZER_UNLOCKED;
+
+// 等資料線變成 level，最多等 us 微秒；回傳等了多久，逾時回傳 -1
+static inline int dhtWait(int level, uint32_t us) {
+  uint32_t start = micros();
+  while (digitalRead(DHT_DATA) != level)
+    if (micros() - start > us) return -1;
+  return micros() - start;
+}
+
+bool readDHT11(float& t, float& h) {
+  uint8_t d[5] = { 0, 0, 0, 0, 0 };
+  pinMode(DHT_DATA, OUTPUT);              // 起始信號：拉低至少 18 毫秒
+  digitalWrite(DHT_DATA, LOW);
+  delay(20);
+  pinMode(DHT_DATA, INPUT_PULLUP);        // 放開，等 DHT11 回應
+  bool ok = true;
+  portENTER_CRITICAL(&dhtMux);
+  if (dhtWait(LOW, 100) < 0 || dhtWait(HIGH, 120) < 0 || dhtWait(LOW, 120) < 0) ok = false;   // 回應：低 80us、高 80us
+  for (int i = 0; ok && i < 40; i++) {
+    if (dhtWait(HIGH, 100) < 0) { ok = false; break; }   // 每個位元先低 50us
+    int high = dhtWait(LOW, 120);                         // 再高 26~28us（0）或 70us（1）
+    if (high < 0) { ok = false; break; }
+    if (high > 45) d[i / 8] |= 0x80 >> (i % 8);
+  }
+  portEXIT_CRITICAL(&dhtMux);
+  pinMode(DHT_DATA, INPUT_PULLUP);
+  if (!ok) return false;
+  if ((uint8_t)(d[0] + d[1] + d[2] + d[3]) != d[4]) return false;   // 檢查碼
+  h = d[0] + d[1] * 0.1;
+  t = d[2] + (d[3] & 0x0F) * 0.1;
+  if (d[3] & 0x80) t = -t;
+  return true;
+}
+
 void updateSensors() {
   static unsigned long lastDht = 0, lastDist = 0;
   unsigned long now = millis();
 
   if (now - lastDht >= DHT_PERIOD_MS) {
     lastDht = now;
-    float t = dht.readTemperature();
-    float h = dht.readHumidity();
+    float t = NAN, h = NAN;
+    readDHT11(t, h);
     // DHT11 偶爾會回一筆全是 0 的資料，檢查碼剛好也是 0，程式庫不會當成錯誤。
     // DHT11 量不到 0% 濕度，所以濕度不合理的讀值整筆丟掉，沿用上一次的值
     bool good = !isnan(t) && !isnan(h) && h >= 1 && h <= 100;
@@ -1143,7 +1179,7 @@ void setup() {
   lcd.clear();
   showMessage(FACE_HAPPY, "DeskPal", "Hello!", 3);
 
-  dht.begin();
+  pinMode(DHT_DATA, INPUT_PULLUP);   // DHT11 資料線平常放開（高電位）
 #if HAS_IR
   IrReceiver.begin(IR_Data, DISABLE_LED_FEEDBACK);
 #endif
