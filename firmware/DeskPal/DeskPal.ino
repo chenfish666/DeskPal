@@ -77,6 +77,9 @@
 #define OVERHEAT_HYST     2.0     // 降到門檻 - 2°C 才解除，避免一直開開關關
 #define FAN_MAX_SECONDS   600     // AI 開風扇最多 10 分鐘就自動關
 #define FAN_DEFAULT_SEC   180
+#define FAN_PWM_HZ        5000    // 風扇 PWM 頻率（調速用）
+#define TONE_MAX_MS       8000    // play_tones 一次最多播幾毫秒（播放時主迴圈會停住）
+#define TONE_MAX_NOTES    64
 #define SERVO_MIN_ANGLE   10      // 伺服角度限制，不轉到極限以保護齒輪
 #define SERVO_MAX_ANGLE   170
 
@@ -116,6 +119,7 @@ bool alarmMuted = false;
 
 // ---- 風扇 ----
 int fanMode = 0;                  // 0 停、1 正轉、-1 反轉
+int fanSpeed = 100;               // 轉速 %（PWM 工作週期）
 unsigned long fanUntil = 0;       // 0 = 不會自動停
 bool fanByAuto = false;           // 是不是過熱保護開的
 
@@ -162,7 +166,7 @@ int nearCount = 0, farCount = 0;
 unsigned long lastApproachEvent = 0;
 
 // LEDC 通道：2.x 版核心要自己指定，3.x 版會自動分配（通道 0 留給 tone()）
-enum { CH_RED = 2, CH_GREEN = 3, CH_BLUE = 4, CH_SERVO = 6 };
+enum { CH_RED = 2, CH_GREEN = 3, CH_BLUE = 4, CH_SERVO = 6, CH_IN1 = 8, CH_IN2 = 9 };
 
 // ---- PWM：同時支援 Arduino-ESP32 2.x 和 3.x ----
 void pwmAttach(uint8_t pin, uint8_t ch, uint32_t freq, uint8_t bits) {
@@ -192,10 +196,13 @@ void writeRGB(uint8_t r, uint8_t g, uint8_t b) {
   pwmWrite(LED_B, CH_BLUE, b);
 }
 
-void applyFan(int mode) {
+// mode：1 正轉、-1 反轉、0 停；pct 是轉速 %（本地規則開的風扇都用 100）
+void applyFan(int mode, int pct = 100) {
   fanMode = mode;
-  digitalWrite(IN1, mode == 1 ? HIGH : LOW);
-  digitalWrite(IN2, mode == -1 ? HIGH : LOW);
+  fanSpeed = mode == 0 ? 0 : constrain(pct, 1, 100);
+  uint32_t duty = (uint32_t)fanSpeed * 255 / 100;   // 255 = 全速
+  pwmWrite(IN1, CH_IN1, mode == 1 ? duty : 0);
+  pwmWrite(IN2, CH_IN2, mode == -1 ? duty : 0);
 }
 
 #if HAS_SERVO
@@ -255,6 +262,45 @@ void showMessage(int face, const String& l1, const String& l2, unsigned long sec
   drawFace(face);
   printArea(0, msgLine1);
   printArea(1, msgLine2);
+}
+
+// 把一行文字轉成 LCD 字元碼（最多 16 格）：
+//   {0}~{7} = 自訂字元（CGRAM）、{xHH} = 字元 ROM 裡的任一碼（例如 {xDF} 是 °）、其他照 ASCII
+// 回傳 "" 代表成功，否則是錯誤訊息
+String lcdCells(const char* s, uint8_t* cells) {
+  int n = 0;
+  for (int i = 0; i < 16; i++) cells[i] = ' ';
+  for (const char* p = s; *p; ) {
+    if (n >= 16) return "一行最多 16 格";
+    if (p[0] == '{' && p[1] >= '0' && p[1] <= '7' && p[2] == '}') {
+      cells[n++] = p[1] - '0';
+      p += 3;
+    } else if (p[0] == '{' && p[1] == 'x' && isxdigit(p[2]) && isxdigit(p[3]) && p[4] == '}') {
+      char hex[3] = { p[2], p[3], 0 };
+      uint8_t c = strtol(hex, nullptr, 16);
+      if (c < 0x10) return "{xHH} 要 10~FF；自訂字元請用 {0}~{7}";
+      cells[n++] = c;
+      p += 5;
+    } else if (*p >= 0x20 && *p <= 0x7E) {
+      cells[n++] = *p++;
+    } else {
+      return "只能用 ASCII、{0}~{7}、{xHH}（不能直接放中文）";
+    }
+  }
+  return "";
+}
+
+// 整個 16x2 畫面交給 AI 畫（表情的字形會被蓋掉，回待機畫面時再載入）
+void showRaw(const uint8_t* row0, const uint8_t* row1, unsigned long seconds) {
+  lcdMessage = true;
+  thinkingShown = false;
+  msgLine1 = "";
+  msgLine2 = "";                    // 不捲動
+  msgUntil = millis() + seconds * 1000UL;
+  lcd.setCursor(0, 0);
+  for (int i = 0; i < 16; i++) lcd.write(row0[i]);
+  lcd.setCursor(0, 1);
+  for (int i = 0; i < 16; i++) lcd.write(row1[i]);
 }
 
 void drawIdle() {
@@ -347,6 +393,7 @@ void fillSensors(JsonObject out) {
   out["light_pct"] = lightPct;
   out["distance_cm"] = distanceCm;
   out["fan"] = fanName();
+  if (fanMode != 0) out["fan_speed"] = fanSpeed;
   if (fanMode != 0 && fanUntil)
     out["fan_seconds_left"] = (long)(fanUntil - millis()) / 1000;
   out["overheat"] = overheat;
@@ -417,11 +464,14 @@ String runTool(const String& tool, JsonObject in, JsonObject out) {
       sec = constrain(sec, 1, FAN_MAX_SECONDS);
       out["note"] = "seconds 超出 1~600，已自動調整";
     }
-    applyFan(m);
+    int pct = in["speed"] | 100;
+    if (pct < 1 || pct > 100) return "speed 要在 1~100 之間";
+    applyFan(m, pct);
     fanByAuto = false;
     fanByThermo = false;
     fanUntil = m == 0 ? 0 : millis() + (unsigned long)sec * 1000UL;
     out["fan"] = fanName();
+    if (m != 0) out["speed"] = fanSpeed;
     if (m != 0) out["auto_off_in_s"] = sec;
     if (m == 0 && autoFan && tempC >= autoOnC)
       out["note"] = "溫控風扇開著而且溫度還在設定值以上，風扇馬上會再自動開；要停請先用 set_auto_fan 取消溫控";
@@ -558,6 +608,58 @@ String runTool(const String& tool, JsonObject in, JsonObject out) {
     out["line2"] = l2;
     if (l1.length() < strlen(l1raw) || l2.length() < strlen(l2raw))
       out["note"] = "有非英文字元或超過長度的部分被拿掉了";
+    return "";
+  }
+
+  if (tool == "draw_lcd") {
+    JsonArray glyphs = in["glyphs"];
+    if (glyphs.size() > 8) return "自訂字元最多 8 個（slot 0~7）";
+    for (JsonObject g : glyphs) {           // 先全部檢查，有錯就不動畫面
+      int slot = g["slot"] | -1;
+      JsonArray rows = g["rows"];
+      if (slot < 0 || slot > 7) return "slot 要是 0~7";
+      if (rows.size() != 8) return "每個自訂字元的 rows 要剛好 8 個數字（由上到下）";
+      for (JsonVariant r : rows)
+        if (!r.is<int>() || r.as<int>() < 0 || r.as<int>() > 31) return "rows 每個數字要是 0~31（5 個像素，最左邊是 16）";
+    }
+    uint8_t row0[16], row1[16];
+    String err = lcdCells(in["line1"] | "", row0);
+    if (err.length()) return "line1：" + err;
+    err = lcdCells(in["line2"] | "", row1);
+    if (err.length()) return "line2：" + err;
+    for (JsonObject g : glyphs) {
+      uint8_t bits[8];
+      for (int i = 0; i < 8; i++) bits[i] = g["rows"][i].as<int>();
+      lcd.createChar(g["slot"].as<int>(), bits);
+    }
+    curFace = -1;                           // 表情字形被蓋掉了，下次畫臉要重新載入
+    int sec = constrain((int)(in["seconds"] | 30), 3, 120);
+    showRaw(row0, row1, sec);
+    out["glyphs"] = glyphs.size();
+    out["seconds"] = sec;
+    return "";
+  }
+
+  if (tool == "play_tones") {
+    JsonArray notes = in["notes"];
+    if (notes.size() == 0) return "notes 不能是空的";
+    if (notes.size() > TONE_MAX_NOTES) return "notes 最多 64 個";
+    long total = 0;
+    for (JsonArray n : notes) {             // 先檢查，再播
+      int f = n[0] | -1, ms = n[1] | -1;
+      if (n.size() != 2 || f < 0 || f > 10000 || (f > 0 && f < 20)) return "每個音是 [頻率Hz, 毫秒]，頻率 0（休止）或 20~10000";
+      if (ms < 10 || ms > 2000) return "每個音的毫秒要 10~2000";
+      total += ms;
+    }
+    if (total > TONE_MAX_MS) return "總長最多 8000 毫秒，請分段播";
+    buzzLoop = false;
+    for (JsonArray n : notes) {
+      int f = n[0], ms = n[1];
+      if (f == 0) { noTone(Buzzer); delay(ms); }
+      else note(f, ms);
+    }
+    out["notes"] = notes.size();
+    out["ms"] = total;
     return "";
   }
 
@@ -976,8 +1078,8 @@ void updateIR() {
 void setup() {
   Serial.begin(115200);
 
-  pinMode(IN1, OUTPUT);
-  pinMode(IN2, OUTPUT);
+  pwmAttach(IN1, CH_IN1, FAN_PWM_HZ, 8);   // H 橋用 PWM 控制轉速
+  pwmAttach(IN2, CH_IN2, FAN_PWM_HZ, 8);
   applyFan(0);                      // 風扇先停
   pinMode(Trig, OUTPUT);
   pinMode(Echo, INPUT);

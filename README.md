@@ -148,7 +148,7 @@ LCD1602 接腳：
 
 - App 只支援 Android：iOS 不支援傳統藍牙序列埠（SPP）。
 - 對話需要手機有網路並使用使用者自己的 Claude API key；key 只存在手機本機。
-- 每次對話依工具呼叫次數產生數次 API 請求，費用依所選模型計價（見 [Claude 定價](https://www.anthropic.com/pricing)）。App 預設模型為 `claude-opus-5-5`、思考程度「快」，並啟用提示快取。「有人靠近時主動打招呼」每觸發一次就呼叫一次 API，預設關閉。
+- 每次對話依工具呼叫次數產生數次 API 請求，費用依所選模型計價（見 [Claude 定價](https://www.anthropic.com/pricing)）。App 預設模型為 `claude-opus-5-5`（設定裡可從下拉選單換其他模型）、思考程度「快」，並啟用提示快取。「有人靠近時主動打招呼」每觸發一次就呼叫一次 API，預設關閉。
 - 監看規則只存在記憶體，重開機後需重新設定；LCD 只能顯示英數字。
 
 ## 快速啟動
@@ -167,7 +167,7 @@ LCD1602 接腳：
 ### 3. 設定並連線
 
 1. 在 [Claude Console](https://console.anthropic.com/) 建立 API key，App 第一次開啟時貼上。不要把 key 寫進程式碼或 commit。
-2. 手機藍牙先與 `DeskPal` 配對，App 按「連線」選擇 DeskPal，出現「已連上 DeskPal（韌體 1.4.1，11 個工具）」即完成（有接伺服時為 12 個）。
+2. 手機藍牙先與 `DeskPal` 配對，App 按「連線」選擇 DeskPal，出現「已連上 DeskPal（韌體 1.5.0，13 個工具）」即完成（有接伺服時為 14 個）。
 3. 按 🎤 說話或直接輸入文字。
 
 ## 參考資料

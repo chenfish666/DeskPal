@@ -37,6 +37,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -330,6 +334,31 @@ fun DeviceDialog(vm: MainViewModel, onDismiss: () -> Unit) {
     )
 }
 
+/** 模型下拉選單；之前手動輸入、不在清單裡的模型也會列出來。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ModelPicker(model: String, onPick: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val ids = Models.choices.map { it.id }.let { if (model in it) it else listOf(model) + it }
+    ExposedDropdownMenuBox(expanded = open, onExpandedChange = { open = it }) {
+        OutlinedTextField(
+            value = Models.labelOf(model), onValueChange = {},
+            readOnly = true, singleLine = true,
+            label = { Text("模型") },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = open) },
+            modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
+        )
+        ExposedDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            ids.forEach { id ->
+                DropdownMenuItem(
+                    text = { Text(Models.labelOf(id)) },
+                    onClick = { onPick(id); open = false },
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsDialog(settings: Settings, onDismiss: () -> Unit) {
@@ -351,10 +380,7 @@ fun SettingsDialog(settings: Settings, onDismiss: () -> Unit) {
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                 )
-                OutlinedTextField(
-                    value = model, onValueChange = { model = it },
-                    label = { Text("模型") }, singleLine = true,
-                )
+                ModelPicker(model) { model = it }
                 Text("思考程度（越深越慢、越貴）", style = MaterialTheme.typography.labelMedium)
                 SingleChoiceSegmentedButtonRow {
                     efforts.forEachIndexed { i, (value, label) ->
