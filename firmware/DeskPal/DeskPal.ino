@@ -90,6 +90,7 @@
 #define LCD_MSG_DEFAULT_S 15      // AI 寫到 LCD 的訊息預設顯示幾秒
 #define APPROACH_CM       50      // 有人靠近的距離（cm）
 #define APPROACH_COOLDOWN 60000   // 靠近事件最少間隔 60 秒，避免一直呼叫 AI
+#define LCD_REINIT_MS     60000   // 每隔多久重新初始化 LCD 一次（雜訊讓畫面亂掉時能自己恢復）
 #define WATCH_MIN_MS      15000   // 同一個監看最少隔 15 秒才再通知 AI
 
 #if HAS_IR
@@ -159,6 +160,10 @@ bool thinkingShown = false;
 unsigned long msgUntil = 0;
 String msgLine1, msgLine2;
 int scrollPos = 0;
+int msgFace = 0;                  // 訊息畫面的表情（重新初始化後重畫用）
+bool rawMode = false;             // true = 正在顯示 draw_lcd 的整個畫面
+uint8_t rawRow0[16], rawRow1[16];
+unsigned long lcdReinitAt = 0;    // 不是 0 = 到這個時間要重新初始化 LCD
 
 // ---- 連線與事件 ----
 bool btConnected = false;
@@ -199,6 +204,7 @@ void writeRGB(uint8_t r, uint8_t g, uint8_t b) {
 
 // mode：1 正轉、-1 反轉、0 停；pct 是轉速 %（本地規則開的風扇都用 100）
 void applyFan(int mode, int pct = 100) {
+  if (mode != fanMode) lcdReinitAt = (millis() + 300) | 1;   // 馬達啟動/停止的雜訊可能弄亂 LCD，稍後重新初始化
   fanMode = mode;
   fanSpeed = mode == 0 ? 0 : constrain(pct, 1, 100);
   uint32_t duty = (uint32_t)fanSpeed * 255 / 100;   // 255 = 全速
@@ -256,6 +262,8 @@ String asciiOnly(const char* s, size_t maxLen) {
 void showMessage(int face, const String& l1, const String& l2, unsigned long seconds) {
   lcdMessage = true;
   thinkingShown = false;
+  rawMode = false;
+  msgFace = face;
   msgLine1 = l1;
   msgLine2 = l2;
   scrollPos = 0;
@@ -297,6 +305,9 @@ void showRaw(const uint8_t* row0, const uint8_t* row1, unsigned long seconds) {
   thinkingShown = false;
   msgLine1 = "";
   msgLine2 = "";                    // 不捲動
+  rawMode = true;
+  memcpy(rawRow0, row0, 16);
+  memcpy(rawRow1, row1, 16);
   msgUntil = millis() + seconds * 1000UL;
   lcd.setCursor(0, 0);
   for (int i = 0; i < 16; i++) lcd.write(row0[i]);
@@ -317,9 +328,32 @@ void drawIdle() {
   printArea(1, l2);
 }
 
+// 重新初始化 LCD 並重畫目前的畫面：雜訊讓 4-bit 介面錯位時，畫面會變亂碼，重新初始化就會恢復
+void lcdReinit() {
+  lcd.begin(16, 2);
+  curFace = -1;                     // 表情字形重新載入
+  if (!lcdMessage) {
+    drawIdle();
+  } else if (rawMode) {             // 自訂字元存在 CGRAM，初始化不會清掉
+    lcd.setCursor(0, 0);
+    for (int i = 0; i < 16; i++) lcd.write(rawRow0[i]);
+    lcd.setCursor(0, 1);
+    for (int i = 0; i < 16; i++) lcd.write(rawRow1[i]);
+  } else {
+    drawFace(msgFace);
+    printArea(0, msgLine1);
+    printArea(1, msgLine2);
+  }
+}
+
 void updateLcd() {
-  static unsigned long lastIdle = 0, lastScroll = 0;
+  static unsigned long lastIdle = 0, lastScroll = 0, lastReinit = 0;
   unsigned long now = millis();
+  if ((lcdReinitAt && (long)(now - lcdReinitAt) >= 0) || now - lastReinit >= LCD_REINIT_MS) {
+    lcdReinitAt = 0;
+    lastReinit = now;
+    lcdReinit();
+  }
   if (lcdMessage && (long)(now - msgUntil) >= 0) {
     lcdMessage = false;
     thinkingShown = false;
@@ -906,8 +940,8 @@ void updateSensors() {
 
   if (now - lastDht >= DHT_PERIOD_MS) {
     lastDht = now;
-    float t = dht.readTemperature(false, true);   // force：不用程式庫的 2 秒快取
-    float h = dht.readHumidity();                 // 同一次讀到的資料
+    float t = dht.readTemperature();
+    float h = dht.readHumidity();
     // DHT11 偶爾會回一筆全是 0 的資料，檢查碼剛好也是 0，程式庫不會當成錯誤。
     // DHT11 量不到 0% 濕度，所以濕度不合理的讀值整筆丟掉，沿用上一次的值
     bool good = !isnan(t) && !isnan(h) && h >= 1 && h <= 100;
