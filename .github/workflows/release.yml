@@ -40,7 +40,7 @@ jobs:
         run: |
           arduino-cli core update-index --additional-urls "$ESP32_URL"
           arduino-cli core install esp32:esp32@3.3.13 --additional-urls "$ESP32_URL"
-          arduino-cli lib install "LiquidCrystal" "DHT sensor library" "Adafruit Unified Sensor" "ArduinoJson" "IRremote"
+          arduino-cli lib install "LiquidCrystal" "ArduinoJson" "IRremote"
       - name: 編譯韌體
         run: |
           arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=huge_app \

@@ -26,8 +26,6 @@ jobs:
               version: ${{ matrix.core }}
           libraries: |
             - name: LiquidCrystal
-            - name: DHT sensor library
-            - name: Adafruit Unified Sensor
             - name: ArduinoJson
             - name: IRremote
           sketch-paths: |
@@ -48,8 +46,6 @@ jobs:
               version: 3.3.13
           libraries: |
             - name: LiquidCrystal
-            - name: DHT sensor library
-            - name: Adafruit Unified Sensor
             - name: ArduinoJson
             - name: IRremote
           sketch-paths: |

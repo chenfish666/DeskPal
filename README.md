@@ -156,7 +156,7 @@ LCD1602 接腳：
 ### 1. 燒錄 ESP32
 
 1. Arduino IDE 安裝 ESP32 開發板（esp32 by Espressif），開發板選 **ESP32 Dev Module**。
-2. 從程式庫管理員安裝 **LiquidCrystal**、**DHT sensor library**（Adafruit，連同 Adafruit Unified Sensor）、**ArduinoJson**（7.x）、**IRremote**（4.x）。
+2. 從程式庫管理員安裝 **LiquidCrystal**、**ArduinoJson**（7.x）、**IRremote**（4.x）。
 3. 依實際接線調整 `firmware/DeskPal/DeskPal.ino` 最上方的 `#define`，然後上傳。若出現 `Sketch too big`，在「工具 → Partition Scheme」選 **Huge APP**。
 4. 不用 App 也能先測試：手機與 `DeskPal` 藍牙配對，用 Serial Bluetooth Terminal 連線後輸入 `test`，RGB、蜂鳴器與所有表情會輪流跑一次。其他指令見 [docs/protocol.md](docs/protocol.md)。
 
@@ -167,7 +167,7 @@ LCD1602 接腳：
 ### 3. 設定並連線
 
 1. 在 [Claude Console](https://console.anthropic.com/) 建立 API key，App 第一次開啟時貼上。不要把 key 寫進程式碼或 commit。
-2. 手機藍牙先與 `DeskPal` 配對，App 按「連線」選擇 DeskPal，出現「已連上 DeskPal（韌體 1.5.0，13 個工具）」即完成（有接伺服時為 14 個）。
+2. 手機藍牙先與 `DeskPal` 配對，App 按「連線」選擇 DeskPal，出現「已連上 DeskPal（韌體 1.5.1，13 個工具）」即完成（有接伺服時為 14 個）。
 3. 按 🎤 說話或直接輸入文字。
 
 ## 參考資料
@@ -176,4 +176,4 @@ LCD1602 接腳：
 - Anthropic [Tool use 文件](https://docs.claude.com/en/docs/agents-and-tools/tool-use/overview)、[anthropic-java SDK](https://github.com/anthropics/anthropic-sdk-java)
 - Espressif [Arduino-ESP32](https://github.com/espressif/arduino-esp32)：BluetoothSerial、LEDC、Preferences
 - Kai Morich，[Serial Bluetooth Terminal](https://play.google.com/store/apps/details?id=de.kai_morich.serial_bluetooth_terminal)：藍牙序列埠測試工具
-- 程式庫：[ArduinoJson](https://arduinojson.org/)、[IRremote](https://github.com/Arduino-IRremote/Arduino-IRremote)、[DHT sensor library](https://github.com/adafruit/DHT-sensor-library)、LiquidCrystal
+- 程式庫：[ArduinoJson](https://arduinojson.org/)、[IRremote](https://github.com/Arduino-IRremote/Arduino-IRremote)、LiquidCrystal

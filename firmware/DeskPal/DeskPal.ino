@@ -12,13 +12,12 @@
 // 每則訊息一行 JSON，以 '\n' 結尾，協定見 docs/protocol.md。
 // 不用 App 時，可以在 Serial Bluetooth Terminal 或 USB 序列埠（115200）輸入 help / hello / status / test。
 //
-// 需要的程式庫：LiquidCrystal、DHT sensor library (Adafruit)、ArduinoJson (v7)、IRremote (v4)
+// 需要的程式庫：LiquidCrystal、ArduinoJson (v7)、IRremote (v4)（DHT11 自己讀，不用 DHT 程式庫）
 // HAS_IR 設成 0 時不需要 IRremote
 
 #include <Arduino.h>
 #include <BluetoothSerial.h>
 #include <LiquidCrystal.h>
-#include <DHT.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
 
@@ -84,12 +83,13 @@
 #define SERVO_MAX_ANGLE   170
 
 // ---- 時間設定（毫秒）----
-#define DHT_PERIOD_MS     2000    // DHT11 最快約 1 秒讀一次
+#define DHT_PERIOD_MS     2000    // DHT11 模組讀太快（1 秒）會整筆失敗，2 秒最穩
 #define DIST_PERIOD_MS    500
-#define TELEMETRY_MS      3000    // 多久回報一次感測值給手機
+#define TELEMETRY_MS      1000    // 多久回報一次感測值給手機
 #define LCD_MSG_DEFAULT_S 15      // AI 寫到 LCD 的訊息預設顯示幾秒
 #define APPROACH_CM       50      // 有人靠近的距離（cm）
 #define APPROACH_COOLDOWN 60000   // 靠近事件最少間隔 60 秒，避免一直呼叫 AI
+#define LCD_REINIT_MS     60000   // 每隔多久重新初始化 LCD 一次（雜訊讓畫面亂掉時能自己恢復）
 #define WATCH_MIN_MS      15000   // 同一個監看最少隔 15 秒才再通知 AI
 
 #if HAS_IR
@@ -106,7 +106,6 @@
 // ---- 物件 ----
 BluetoothSerial SerialBT;
 LiquidCrystal lcd(LCD_RS, LCD_E, LCD_D4, LCD_D5, LCD_D6, LCD_D7);
-DHT dht(DHT_DATA, DHT11);
 Preferences prefs;
 
 // ---- 感測值 ----
@@ -144,7 +143,8 @@ struct Watch {
 Watch watches[W_COUNT];
 bool aiBusy = false;              // AI 正在聽或正在回答，這時送事件會被 App 略過
 unsigned long aiBusySince = 0;
-bool buzzLoop = false;            // play_sound loop：持續每秒叫一聲
+bool buzzLoop = false;
+unsigned long dhtOk = 0, dhtFail = 0;   // DHT11 讀取成功／失敗次數（序列埠 status 會印）            // play_sound loop：持續每秒叫一聲
 
 // ---- RGB ----
 enum LightEffect { FX_SOLID, FX_BREATHE, FX_BLINK, FX_RAINBOW };
@@ -158,6 +158,10 @@ bool thinkingShown = false;
 unsigned long msgUntil = 0;
 String msgLine1, msgLine2;
 int scrollPos = 0;
+int msgFace = 0;                  // 訊息畫面的表情（重新初始化後重畫用）
+bool rawMode = false;             // true = 正在顯示 draw_lcd 的整個畫面
+uint8_t rawRow0[16], rawRow1[16];
+unsigned long lcdReinitAt = 0;    // 不是 0 = 到這個時間要重新初始化 LCD
 
 // ---- 連線與事件 ----
 bool btConnected = false;
@@ -198,6 +202,7 @@ void writeRGB(uint8_t r, uint8_t g, uint8_t b) {
 
 // mode：1 正轉、-1 反轉、0 停；pct 是轉速 %（本地規則開的風扇都用 100）
 void applyFan(int mode, int pct = 100) {
+  if (mode != fanMode) lcdReinitAt = (millis() + 300) | 1;   // 馬達啟動/停止的雜訊可能弄亂 LCD，稍後重新初始化
   fanMode = mode;
   fanSpeed = mode == 0 ? 0 : constrain(pct, 1, 100);
   uint32_t duty = (uint32_t)fanSpeed * 255 / 100;   // 255 = 全速
@@ -255,6 +260,8 @@ String asciiOnly(const char* s, size_t maxLen) {
 void showMessage(int face, const String& l1, const String& l2, unsigned long seconds) {
   lcdMessage = true;
   thinkingShown = false;
+  rawMode = false;
+  msgFace = face;
   msgLine1 = l1;
   msgLine2 = l2;
   scrollPos = 0;
@@ -296,6 +303,9 @@ void showRaw(const uint8_t* row0, const uint8_t* row1, unsigned long seconds) {
   thinkingShown = false;
   msgLine1 = "";
   msgLine2 = "";                    // 不捲動
+  rawMode = true;
+  memcpy(rawRow0, row0, 16);
+  memcpy(rawRow1, row1, 16);
   msgUntil = millis() + seconds * 1000UL;
   lcd.setCursor(0, 0);
   for (int i = 0; i < 16; i++) lcd.write(row0[i]);
@@ -316,9 +326,32 @@ void drawIdle() {
   printArea(1, l2);
 }
 
+// 重新初始化 LCD 並重畫目前的畫面：雜訊讓 4-bit 介面錯位時，畫面會變亂碼，重新初始化就會恢復
+void lcdReinit() {
+  lcd.begin(16, 2);
+  curFace = -1;                     // 表情字形重新載入
+  if (!lcdMessage) {
+    drawIdle();
+  } else if (rawMode) {             // 自訂字元存在 CGRAM，初始化不會清掉
+    lcd.setCursor(0, 0);
+    for (int i = 0; i < 16; i++) lcd.write(rawRow0[i]);
+    lcd.setCursor(0, 1);
+    for (int i = 0; i < 16; i++) lcd.write(rawRow1[i]);
+  } else {
+    drawFace(msgFace);
+    printArea(0, msgLine1);
+    printArea(1, msgLine2);
+  }
+}
+
 void updateLcd() {
-  static unsigned long lastIdle = 0, lastScroll = 0;
+  static unsigned long lastIdle = 0, lastScroll = 0, lastReinit = 0;
   unsigned long now = millis();
+  if ((lcdReinitAt && (long)(now - lcdReinitAt) >= 0) || now - lastReinit >= LCD_REINIT_MS) {
+    lcdReinitAt = 0;
+    lastReinit = now;
+    lcdReinit();
+  }
   if (lcdMessage && (long)(now - msgUntil) >= 0) {
     lcdMessage = false;
     thinkingShown = false;
@@ -753,7 +786,10 @@ void handleLine(String line) {
   if (line[0] != '{') {          // 給人打的簡單文字指令
     line.toLowerCase();
     if (line == "hello") sendRegister();
-    else if (line == "status") sendTelemetry();
+    else if (line == "status") {
+      sendTelemetry();
+      Serial.printf("DHT ok %lu / fail %lu\n", dhtOk, dhtFail);
+    }
     else if (line == "test") selfTest();
     else printHelp();
     return;
@@ -896,19 +932,60 @@ void checkAutoFan() {
   }
 }
 
+// ---- DHT11：自己讀，每一段都用 micros() 限時 ----
+// 程式庫用「迴圈次數」當逾時，線路卡住或 CPU 被藍牙寫 Flash 卡住時，
+// 關中斷的時間會拉長到觸發 Interrupt WDT 而重開機；這裡整次最多約 8 毫秒
+static portMUX_TYPE dhtMux = portMUX_INITIALIZER_UNLOCKED;
+
+// 等資料線變成 level，最多等 us 微秒；回傳等了多久，逾時回傳 -1
+static inline int dhtWait(int level, uint32_t us) {
+  uint32_t start = micros();
+  while (digitalRead(DHT_DATA) != level)
+    if (micros() - start > us) return -1;
+  return micros() - start;
+}
+
+bool readDHT11(float& t, float& h) {
+  uint8_t d[5] = { 0, 0, 0, 0, 0 };
+  pinMode(DHT_DATA, OUTPUT);              // 起始信號：拉低至少 18 毫秒
+  digitalWrite(DHT_DATA, LOW);
+  delay(20);
+  pinMode(DHT_DATA, INPUT_PULLUP);        // 放開，等 DHT11 回應
+  bool ok = true;
+  portENTER_CRITICAL(&dhtMux);
+  if (dhtWait(LOW, 100) < 0 || dhtWait(HIGH, 120) < 0 || dhtWait(LOW, 120) < 0) ok = false;   // 回應：低 80us、高 80us
+  for (int i = 0; ok && i < 40; i++) {
+    if (dhtWait(HIGH, 100) < 0) { ok = false; break; }   // 每個位元先低 50us
+    int high = dhtWait(LOW, 120);                         // 再高 26~28us（0）或 70us（1）
+    if (high < 0) { ok = false; break; }
+    if (high > 45) d[i / 8] |= 0x80 >> (i % 8);
+  }
+  portEXIT_CRITICAL(&dhtMux);
+  pinMode(DHT_DATA, INPUT_PULLUP);
+  if (!ok) return false;
+  if ((uint8_t)(d[0] + d[1] + d[2] + d[3]) != d[4]) return false;   // 檢查碼
+  h = d[0] + d[1] * 0.1;
+  t = d[2] + (d[3] & 0x0F) * 0.1;
+  if (d[3] & 0x80) t = -t;
+  return true;
+}
+
 void updateSensors() {
   static unsigned long lastDht = 0, lastDist = 0;
   unsigned long now = millis();
 
   if (now - lastDht >= DHT_PERIOD_MS) {
     lastDht = now;
-    float t = dht.readTemperature();
-    float h = dht.readHumidity();
+    float t = NAN, h = NAN;
+    readDHT11(t, h);
     // DHT11 偶爾會回一筆全是 0 的資料，檢查碼剛好也是 0，程式庫不會當成錯誤。
     // DHT11 量不到 0% 濕度，所以濕度不合理的讀值整筆丟掉，沿用上一次的值
-    if (!isnan(t) && !isnan(h)) {
-      if (h >= 1 && h <= 100) { tempC = t; humidity = h; }
-      else Serial.printf("DHT bad frame t=%.1f h=%.1f\n", t, h);
+    bool good = !isnan(t) && !isnan(h) && h >= 1 && h <= 100;
+    if (good) { tempC = t; humidity = h; dhtOk++; }
+    else {
+      dhtFail++;                                  // 讀失敗：沿用上一次的值，1 秒後再讀
+      Serial.printf("DHT fail t=%.1f h=%.1f fan=%s speed=%d (ok %lu / fail %lu)\n",
+                    t, h, fanName(), fanSpeed, dhtOk, dhtFail);
     }
     int raw = analogRead(Light);
     lightPct = map(raw, 0, 4095, 0, 100);
@@ -1102,7 +1179,7 @@ void setup() {
   lcd.clear();
   showMessage(FACE_HAPPY, "DeskPal", "Hello!", 3);
 
-  dht.begin();
+  pinMode(DHT_DATA, INPUT_PULLUP);   // DHT11 資料線平常放開（高電位）
 #if HAS_IR
   IrReceiver.begin(IR_Data, DISABLE_LED_FEEDBACK);
 #endif
