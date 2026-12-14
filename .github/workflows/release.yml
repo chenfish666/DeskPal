@@ -1,0 +1,65 @@
+# 發佈 Release：推 v* 標籤，或在 Actions 頁面手動執行（填版本號，例如 v1.5.0）。
+# 會編出 APK 與 ESP32 韌體（Huge APP），建立 GitHub Release 並附上檔案。
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "版本標籤（例如 v1.5.0）"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  ESP32_URL: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # ---- Android App ----
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: 編譯 APK
+        working-directory: app
+        run: chmod +x gradlew && ./gradlew assembleDebug --stacktrace
+
+      # ---- ESP32 韌體 ----
+      - uses: arduino/setup-arduino-cli@v2
+      - name: 安裝 ESP32 核心與程式庫
+        run: |
+          arduino-cli core update-index --additional-urls "$ESP32_URL"
+          arduino-cli core install esp32:esp32@3.3.13 --additional-urls "$ESP32_URL"
+          arduino-cli lib install "LiquidCrystal" "DHT sensor library" "Adafruit Unified Sensor" "ArduinoJson" "IRremote"
+      - name: 編譯韌體
+        run: |
+          arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=huge_app \
+            --additional-urls "$ESP32_URL" --output-dir out firmware/DeskPal
+          ls -la out
+
+      # ---- 整理檔案、建立 Release ----
+      - name: 建立 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir dist
+          cp app/app/build/outputs/apk/debug/*.apk "dist/DeskPal-$TAG-debug.apk"
+          cp out/DeskPal.ino.bin "dist/DeskPal-$TAG-esp32-app.bin"
+          cat > out/README.txt <<TXT
+          DeskPal $TAG 韌體（ESP32 Dev Module、Huge APP）
+          整包燒錄：esptool.py --chip esp32 write_flash 0x0 DeskPal.ino.merged.bin
+          只更新程式：esptool.py --chip esp32 write_flash 0x10000 DeskPal-$TAG-esp32-app.bin
+          TXT
+          (cd out && zip "../dist/DeskPal-$TAG-esp32-merged.zip" DeskPal.ino.merged.bin README.txt)
+          ls -la dist
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "DeskPal $TAG" --generate-notes
