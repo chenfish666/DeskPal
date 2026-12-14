@@ -84,9 +84,9 @@
 #define SERVO_MAX_ANGLE   170
 
 // ---- 時間設定（毫秒）----
-#define DHT_PERIOD_MS     2000    // DHT11 最快約 1 秒讀一次
+#define DHT_PERIOD_MS     1000    // DHT11 最快 1 秒讀一次（程式庫預設 2 秒，這裡用 force 讀）
 #define DIST_PERIOD_MS    500
-#define TELEMETRY_MS      3000    // 多久回報一次感測值給手機
+#define TELEMETRY_MS      1000    // 多久回報一次感測值給手機
 #define LCD_MSG_DEFAULT_S 15      // AI 寫到 LCD 的訊息預設顯示幾秒
 #define APPROACH_CM       50      // 有人靠近的距離（cm）
 #define APPROACH_COOLDOWN 60000   // 靠近事件最少間隔 60 秒，避免一直呼叫 AI
@@ -144,7 +144,8 @@ struct Watch {
 Watch watches[W_COUNT];
 bool aiBusy = false;              // AI 正在聽或正在回答，這時送事件會被 App 略過
 unsigned long aiBusySince = 0;
-bool buzzLoop = false;            // play_sound loop：持續每秒叫一聲
+bool buzzLoop = false;
+unsigned long dhtOk = 0, dhtFail = 0;   // DHT11 讀取成功／失敗次數（序列埠 status 會印）            // play_sound loop：持續每秒叫一聲
 
 // ---- RGB ----
 enum LightEffect { FX_SOLID, FX_BREATHE, FX_BLINK, FX_RAINBOW };
@@ -753,7 +754,10 @@ void handleLine(String line) {
   if (line[0] != '{') {          // 給人打的簡單文字指令
     line.toLowerCase();
     if (line == "hello") sendRegister();
-    else if (line == "status") sendTelemetry();
+    else if (line == "status") {
+      sendTelemetry();
+      Serial.printf("DHT ok %lu / fail %lu\n", dhtOk, dhtFail);
+    }
     else if (line == "test") selfTest();
     else printHelp();
     return;
@@ -902,13 +906,16 @@ void updateSensors() {
 
   if (now - lastDht >= DHT_PERIOD_MS) {
     lastDht = now;
-    float t = dht.readTemperature();
-    float h = dht.readHumidity();
+    float t = dht.readTemperature(false, true);   // force：不用程式庫的 2 秒快取
+    float h = dht.readHumidity();                 // 同一次讀到的資料
     // DHT11 偶爾會回一筆全是 0 的資料，檢查碼剛好也是 0，程式庫不會當成錯誤。
     // DHT11 量不到 0% 濕度，所以濕度不合理的讀值整筆丟掉，沿用上一次的值
-    if (!isnan(t) && !isnan(h)) {
-      if (h >= 1 && h <= 100) { tempC = t; humidity = h; }
-      else Serial.printf("DHT bad frame t=%.1f h=%.1f\n", t, h);
+    bool good = !isnan(t) && !isnan(h) && h >= 1 && h <= 100;
+    if (good) { tempC = t; humidity = h; dhtOk++; }
+    else {
+      dhtFail++;                                  // 讀失敗：沿用上一次的值，1 秒後再讀
+      Serial.printf("DHT fail t=%.1f h=%.1f fan=%s speed=%d (ok %lu / fail %lu)\n",
+                    t, h, fanName(), fanSpeed, dhtOk, dhtFail);
     }
     int raw = analogRead(Light);
     lightPct = map(raw, 0, 4095, 0, 100);
