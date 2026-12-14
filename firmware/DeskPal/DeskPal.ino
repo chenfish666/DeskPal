@@ -84,7 +84,7 @@
 #define SERVO_MAX_ANGLE   170
 
 // ---- 時間設定（毫秒）----
-#define DHT_PERIOD_MS     1000    // DHT11 最快 1 秒讀一次（程式庫預設 2 秒，這裡用 force 讀）
+#define DHT_PERIOD_MS     2000    // DHT11 模組讀太快（1 秒）會整筆失敗，2 秒最穩
 #define DIST_PERIOD_MS    500
 #define TELEMETRY_MS      1000    // 多久回報一次感測值給手機
 #define LCD_MSG_DEFAULT_S 15      // AI 寫到 LCD 的訊息預設顯示幾秒
