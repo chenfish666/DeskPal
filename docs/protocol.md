@@ -36,8 +36,9 @@ sequenceDiagram
 |---|---|---|
 | `register` | `device`、`firmware`、`guide`、`tools` | 自我介紹。`tools` 是 Claude 工具格式（`name`、`description`、`input_schema`），App 直接交給 Claude |
 | `result` | `id`、`ok`、`result`、`error` | 工具結果。`ok` 為 `false` 時看 `error` |
-| `telemetry` | 同 `read_sensors` 的結果：`temp_c`、`humidity`、`light_pct`、`distance_cm`、`fan`、`overheat`、`threshold_c`；視狀態另有 `fan_seconds_left`、`auto_fan_on_c`／`auto_fan_off_c`／`auto_fan_alarm`、`watches` | 連線時每 1 秒一次，App 上方狀態列用 |
+| `telemetry` | 同 `read_sensors` 的結果：`temp_c`、`humidity`、`light_pct`、`distance_cm`、`fan`、`overheat`、`threshold_c`；視狀態另有 `fan_speed`、`fan_seconds_left`、`auto_fan_on_c`／`auto_fan_off_c`／`auto_fan_alarm`、`watches` | 連線時每 1 秒一次，App 上方狀態列用 |
 | `event` | `event`、`text`、`detail` | 裝置主動通知。**有 `text` 的事件 App 會轉給 Claude**；只有 `detail` 的只顯示在畫面上 |
+| `pong` | | 回應 `ping` |
 | `error` | `error` | 收到的不是合法 JSON |
 
 ### 事件一覽
