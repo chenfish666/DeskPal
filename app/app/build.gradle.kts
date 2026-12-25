@@ -4,6 +4,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// 簽章金鑰不放在 repo。要讓新版能直接蓋過舊版安裝，用環境變數指定自己的金鑰（別名 deskpal）；
+// 沒指定就用這台電腦自動產生的 debug 金鑰。
+val keystorePath: String? = System.getenv("DESKPAL_KEYSTORE")
+
 android {
     namespace = "tw.deskpal.app"
     compileSdk = 35
@@ -16,13 +20,14 @@ android {
         versionName = "1.1.0"
     }
 
-    // debug 版用 repo 裡固定的金鑰簽章，新版 APK 才能直接蓋過舊版安裝（不用先移除、重填 API key）
-    signingConfigs {
-        getByName("debug") {
-            storeFile = file("debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+    if (!keystorePath.isNullOrEmpty()) {
+        signingConfigs {
+            getByName("debug") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("DESKPAL_KEYSTORE_PASSWORD")
+                keyAlias = "deskpal"
+                keyPassword = System.getenv("DESKPAL_KEYSTORE_PASSWORD")
+            }
         }
     }
 

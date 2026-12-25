@@ -143,8 +143,8 @@ struct Watch {
 Watch watches[W_COUNT];
 bool aiBusy = false;              // AI 正在聽或正在回答，這時送事件會被 App 略過
 unsigned long aiBusySince = 0;
-bool buzzLoop = false;
-unsigned long dhtOk = 0, dhtFail = 0;   // DHT11 讀取成功／失敗次數（序列埠 status 會印）            // play_sound loop：持續每秒叫一聲
+bool buzzLoop = false;            // play_sound loop：持續每秒叫一聲
+unsigned long dhtOk = 0, dhtFail = 0;   // DHT11 讀取成功／失敗次數（序列埠 status 會印）
 
 // ---- RGB ----
 enum LightEffect { FX_SOLID, FX_BREATHE, FX_BLINK, FX_RAINBOW };
@@ -917,7 +917,7 @@ void checkWatches() {
   }
 }
 
-// 溫控風扇：裝置自己開關，不叫、不閃燈，也不會呼叫 AI
+// 溫控風扇：裝置自己開關，不會呼叫 AI（autoAlarm 開著時，閃燈和叫在 updateLight / updateAlarm）
 void checkAutoFan() {
   if (!autoFan || overheat || isnan(tempC)) return;
   if (fanMode == 0 && tempC >= autoOnC) {
@@ -978,12 +978,12 @@ void updateSensors() {
     lastDht = now;
     float t = NAN, h = NAN;
     readDHT11(t, h);
-    // DHT11 偶爾會回一筆全是 0 的資料，檢查碼剛好也是 0，程式庫不會當成錯誤。
+    // DHT11 偶爾會回一筆全是 0 的資料，檢查碼剛好也是 0，光看檢查碼擋不掉。
     // DHT11 量不到 0% 濕度，所以濕度不合理的讀值整筆丟掉，沿用上一次的值
     bool good = !isnan(t) && !isnan(h) && h >= 1 && h <= 100;
     if (good) { tempC = t; humidity = h; dhtOk++; }
     else {
-      dhtFail++;                                  // 讀失敗：沿用上一次的值，1 秒後再讀
+      dhtFail++;                                  // 讀失敗：沿用上一次的值，下個週期再讀
       Serial.printf("DHT fail t=%.1f h=%.1f fan=%s speed=%d (ok %lu / fail %lu)\n",
                     t, h, fanName(), fanSpeed, dhtOk, dhtFail);
     }

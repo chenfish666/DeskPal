@@ -13,18 +13,22 @@ DeskPal 是一個以 ESP32 為核心的桌上型 AI 裝置。裝置本身負責�
 | 類型 | 內容 |
 |---|---|
 | 感測 | 溫度、濕度（DHT11），光線（類比輸入），桌前距離（HC-SR04 超音波） |
-| 輸出 | LCD1602 表情與英文短語、RGB 燈（恆亮、呼吸、閃爍、彩虹）、H 橋小風扇（正轉、反轉）、蜂鳴器音效、SG90 伺服動作（選配） |
+| 輸出 | LCD1602 表情、英文短語與自訂點陣圖案，RGB 燈（任意顏色；恆亮、呼吸、閃爍、彩虹），H 橋小風扇（正轉、反轉、1～100% 調速），蜂鳴器（內建音效與任意單音旋律），SG90 伺服動作（選配） |
 | 輸入 | 板上按鍵 K1～K4、紅外線遙控器（選配），可不經打字直接觸發 AI 回應或本地停止 |
 | 記憶 | 使用者偏好以鍵值存在 ESP32 Flash（最多 20 筆、1.5 KB），斷電保留 |
 | 條件規則 | 對話中訂下的「數值到多少時做什麼」由裝置監看數值、跨過門檻時通知 Claude 執行；另有可離線運作的溫控風扇 |
 | 本地保護 | 溫度超過門檻時，ESP32 不經手機或網路，自行開風扇、閃紅燈並發出警報 |
+| 對話方式 | 指令直接執行並回報；問題或閒聊先回答，有相關時再提議一件裝置能做的事 |
 
 範例互動：
 
-- 「房間會不會太熱？」：Claude 呼叫 `read_sensors` 後回答，並在 LCD 換上對應表情。
+- 「房間會不會太熱？」：Claude 呼叫 `read_sensors` 後回答，在 LCD 換上對應表情，偏熱時可能接著問要不要開風扇。
 - 「我好熱」：Claude 開風扇，LCD 顯示 hot 表情。
 - 「29 度以上開風扇、亮紅燈；29 度以下全部關掉」：Claude 以 `set_watch` 請裝置監看溫度，跨過門檻時再依這條規則執行。
 - 「我喜歡藍色」：Claude 以 `remember` 記進 Flash，之後調燈時先 `recall`。
+- 「在螢幕上畫一顆愛心」「放一段小星星」：沒有對應的固定選項，Claude 以 `draw_lcd` 自訂點陣、以 `play_tones` 排出音符。
+
+工具對應的是硬體本身的能力，而不是固定的情境選單，裝置說明也要求 Claude 用現有工具組合出使用者要的效果。
 
 ## 系統架構
 
@@ -87,7 +91,7 @@ App 不寫死任何硬體知識，只把這兩項交給 Claude，另外加上一
 Claude 下的每個指令都由 ESP32 先檢查再執行，部分規則完全不經過 AI：
 
 - 參數超出範圍時拒絕或夾在範圍內，並把調整結果回報給 Claude。
-- Claude 開的風扇最多 600 秒自動停止。
+- Claude 開的風扇最多 600 秒自動停止；`play_tones` 一次最多 8 秒。
 - 溫度超過過熱門檻（預設 35°C，可調整範圍 28～45°C）時，ESP32 自行開風扇、閃紅燈、發出警報，不需要手機或網路；降到門檻 − 2°C 才解除，解除前 Claude 無法關閉風扇。
 - 監看（`set_watch`）只負責通知，要執行哪些動作由 Claude 依對話中的規則決定，因此動作可任意組合；這需要手機保持連線，重開機後清除。
 - 溫控風扇（`set_auto_fan`）由 ESP32 自行開關，手機離線也有效，設定存在 Flash。
@@ -136,24 +140,33 @@ LCD1602 接腳：
 
 | 路徑 | 內容 |
 |---|---|
-| `firmware/DeskPal/DeskPal.ino` | ESP32 主程式：腳位與設定、工具實作 `runTool()`、感測與本地規則 |
+| `firmware/DeskPal/DeskPal.ino` | ESP32 主程式：腳位與設定、工具實作 `runTool()`、感測（含 DHT11 限時讀取）與本地規則 |
 | `firmware/DeskPal/device_info.h` | 自我介紹內容：工具清單與給 Claude 的裝置說明 |
 | `firmware/DeskPal/faces.h` | LCD 表情字形，由 `tools/make_faces.py` 產生 |
 | `app/` | Android App（Kotlin、Jetpack Compose、anthropic-java SDK） |
 | `docs/protocol.md` | 手機與 ESP32 之間的藍牙協定 |
 | `tools/make_faces.py` | 以文字點陣繪製表情並產生 `faces.h` |
 | `.github/workflows/build.yml` | 每次 push 編譯韌體（多個 ESP32 核心版本與選配組合）和 App，APK 放在 Actions 的 Artifacts |
+| `.github/workflows/release.yml` | 推 `v*` 標籤或手動執行時，編譯 APK 與韌體並建立 GitHub Release |
 
 ## 限制
 
 - App 只支援 Android：iOS 不支援傳統藍牙序列埠（SPP）。
 - 對話需要手機有網路並使用使用者自己的 Claude API key；key 只存在手機本機。
 - 每次對話依工具呼叫次數產生數次 API 請求，費用依所選模型計價（見 [Claude 定價](https://www.anthropic.com/pricing)）。App 預設模型為 `claude-opus-5-5`（設定裡可從下拉選單換其他模型）、思考程度「快」，並啟用提示快取。「有人靠近時主動打招呼」每觸發一次就呼叫一次 API，預設關閉。
-- 監看規則只存在記憶體，重開機後需重新設定；LCD 只能顯示英數字。
+- 監看規則只存在記憶體，重開機後需重新設定。
+- LCD 沒有中文字型，只能顯示英數、符號、半形片假名與自訂點陣；蜂鳴器一次只能發一個音，播放旋律期間韌體暫停處理其他工作。
+- 發佈的 APK 是 debug 版。簽章金鑰不放在 repo，所以自行編譯的版本和 Releases 的版本簽章不同，互換時要先移除手機上的舊版（API key 需重新填入）。
 
 ## 快速啟動
 
+[Releases](https://github.com/chenfish666/DeskPal/releases/latest) 提供編好的 APK 與韌體。預編韌體使用上表的接線與預設選項（紅外線開、伺服關）；接線或選配不同時，請照下面的步驟自行編譯。
+
 ### 1. 燒錄 ESP32
+
+使用預編韌體：解壓 `DeskPal-<版本>-esp32-merged.zip` 後執行 `esptool.py --chip esp32 write_flash 0x0 DeskPal.ino.merged.bin`。
+
+自行編譯：
 
 1. Arduino IDE 安裝 ESP32 開發板（esp32 by Espressif），開發板選 **ESP32 Dev Module**。
 2. 從程式庫管理員安裝 **LiquidCrystal**、**ArduinoJson**（7.x）、**IRremote**（4.x）。
@@ -162,13 +175,17 @@ LCD1602 接腳：
 
 ### 2. 安裝 App
 
-從 GitHub **Actions** 最新一次成功的 **Build** 下載 `DeskPal-debug-apk`，解壓後安裝到手機（需允許安裝未知應用程式）。也可以用 Android Studio 開啟 `app/` 資料夾直接執行。
+從 [Releases](https://github.com/chenfish666/DeskPal/releases/latest) 下載 `DeskPal-<版本>-debug.apk` 安裝到手機（Android 8.0 以上，需允許安裝未知應用程式）。也可以用 Android Studio 開啟 `app/` 資料夾直接執行。
 
 ### 3. 設定並連線
 
 1. 在 [Claude Console](https://console.anthropic.com/) 建立 API key，App 第一次開啟時貼上。不要把 key 寫進程式碼或 commit。
 2. 手機藍牙先與 `DeskPal` 配對，App 按「連線」選擇 DeskPal，出現「已連上 DeskPal（韌體 1.5.1，13 個工具）」即完成（有接伺服時為 14 個）。
 3. 按 🎤 說話或直接輸入文字。
+
+## 授權
+
+本專案以 [MIT License](LICENSE) 授權。使用的第三方程式庫依各自的授權條款。
 
 ## 參考資料
 

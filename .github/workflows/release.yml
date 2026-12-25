@@ -30,7 +30,20 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
+      # 簽章金鑰放在 repo 的 Actions secrets，不放在程式碼裡
+      - name: 準備簽章金鑰
+        env:
+          KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/deskpal.keystore"
+            echo "DESKPAL_KEYSTORE=$RUNNER_TEMP/deskpal.keystore" >> "$GITHUB_ENV"
+          else
+            echo "::warning::沒有設定 SIGNING_KEYSTORE_BASE64，這次的 APK 用臨時金鑰簽章，不能直接蓋過舊版安裝"
+          fi
       - name: 編譯 APK
+        env:
+          DESKPAL_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
         working-directory: app
         run: chmod +x gradlew && ./gradlew assembleDebug --stacktrace
 
