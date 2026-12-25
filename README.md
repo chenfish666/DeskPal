@@ -2,6 +2,10 @@
 
 DeskPal 是一個以 ESP32 為核心的桌上型 AI 裝置。裝置本身負責感測與輸出，對話與決策交給 Claude，兩者之間由一支 Android App 透過傳統藍牙序列埠串接。使用者用語音或文字和 App 對話，Claude 依需要呼叫裝置提供的工具，讀取溫濕度、光線、距離，或控制風扇、RGB 燈、蜂鳴器與 LCD 表情。
 
+<p align="center">
+  <img src="docs/images/device.jpg" width="480" alt="DeskPal 實際成品：ESP32 開發板接上 LCD、風扇、超音波與感測器，LCD 顯示 HELLO! DeskPal">
+</p>
+
 專案包含三個部分：
 
 - **ESP32 韌體**（Arduino）：讀感測器、執行工具、檢查參數範圍，並在本地執行過熱保護等安全規則。
@@ -29,6 +33,28 @@ DeskPal 是一個以 ESP32 為核心的桌上型 AI 裝置。裝置本身負責�
 - 「在螢幕上畫一顆愛心」「放一段小星星」：沒有對應的固定選項，Claude 以 `draw_lcd` 自訂點陣、以 `play_tones` 排出音符。
 
 工具對應的是硬體本身的能力，而不是固定的情境選單，裝置說明也要求 Claude 用現有工具組合出使用者要的效果。
+
+## 示範
+
+以下由左到右是使用者說的話、Claude 決定呼叫的工具，以及裝置的實際反應。
+
+一句話裡有多個要求時，Claude 會拆成多個工具呼叫：
+
+![一句話要求開燈和開風扇，Claude 呼叫 set_light、set_fan、show_on_lcd](docs/images/demo-actions.jpg)
+
+用講的訂下條件，由裝置監看數值：
+
+![說出 26 度以下關風扇，Claude 呼叫 set_watch 請裝置監看溫度](docs/images/demo-rule.jpg)
+
+韌體裡沒有寫好的效果，由 Claude 用硬體能力組合出來：
+
+![要求特別的 LCD 動畫，Claude 以 draw_lcd 設計愛心點陣](docs/images/demo-animation.jpg)
+
+App 畫面會列出每一次工具呼叫與結果：
+
+| 一句話拆成三個工具呼叫 | 以 `draw_lcd` 製作動畫 |
+|---|---|
+| <img src="docs/images/app-tools.jpg" width="400" alt="App 對話畫面與三個工具呼叫"> | <img src="docs/images/app-animation.jpg" width="400" alt="App 畫面顯示多次 draw_lcd 呼叫"> |
 
 ## 系統架構
 
@@ -101,6 +127,8 @@ Claude 下的每個指令都由 ESP32 先檢查再執行，部分規則完全不
 
 開發與測試使用 Woody ESP32 開發輔助板 1.1 搭配盛群 ESK-300 實驗板。腳位與硬體選項以 `#define` 寫在 `firmware/DeskPal/DeskPal.ino` 最上方。
 
+![成品俯視照片，標出各模組與對應的 GPIO](docs/images/hardware.jpg)
+
 | 元件 | 實驗板上的位置 | 接到 ESP32 | 備註 |
 |---|---|---|---|
 | LCD1602 | LCD 模組 | RS→4、E→16、D4→17、D5→5、D6→18、D7→19 | 其他腳見下表 |
@@ -145,6 +173,7 @@ LCD1602 接腳：
 | `firmware/DeskPal/faces.h` | LCD 表情字形，由 `tools/make_faces.py` 產生 |
 | `app/` | Android App（Kotlin、Jetpack Compose、anthropic-java SDK） |
 | `docs/protocol.md` | 手機與 ESP32 之間的藍牙協定 |
+| `docs/images/` | 本頁使用的照片與示範圖 |
 | `tools/make_faces.py` | 以文字點陣繪製表情並產生 `faces.h` |
 | `.github/workflows/build.yml` | 每次 push 編譯韌體（多個 ESP32 核心版本與選配組合）和 App，APK 放在 Actions 的 Artifacts |
 | `.github/workflows/release.yml` | 推 `v*` 標籤或手動執行時，編譯 APK 與韌體並建立 GitHub Release |
